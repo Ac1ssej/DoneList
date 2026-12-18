@@ -1,0 +1,105 @@
+package com.donelist.app.data.local.entity
+
+import androidx.room.ColumnInfo
+import androidx.room.Entity
+import androidx.room.Index
+import androidx.room.PrimaryKey
+import com.donelist.app.domain.engine.ActionScoreConfig
+import com.donelist.app.domain.model.*
+import java.util.UUID
+import kotlinx.serialization.Serializable
+
+@Serializable
+@Entity(tableName = "habits")
+data class Habit(
+    @PrimaryKey val id: String = UUID.randomUUID().toString(),
+    val name: String,
+    val category: String,
+    @ColumnInfo(name = "record_mode") val recordMode: RecordMode,
+    @ColumnInfo(name = "unit_label") val unitLabel: String = if (recordMode == RecordMode.DURATION) "分钟" else "",
+    @ColumnInfo(name = "reference_quantity") val referenceQuantity: Double =
+        if (recordMode == RecordMode.DURATION) ActionScoreConfig.DEFAULT_DURATION_REF_MINUTES else 1.0,
+    @ColumnInfo(name = "default_difficulty") val defaultDifficulty: Double = 1.0,
+    @ColumnInfo(name = "difficulty_locked") val difficultyLocked: Boolean = false,
+    @ColumnInfo(name = "difficulty_reason") val difficultyReason: String = "",
+    @ColumnInfo(name = "min_baseline_quantity") val minBaselineQuantity: Double? = null,
+    @ColumnInfo(name = "accent_color_key") val accentColorKey: String = "emerald",
+    @ColumnInfo(name = "sort_order") val sortOrder: Int = 0,
+    @ColumnInfo(name = "is_archived") val isArchived: Boolean = false,
+    @ColumnInfo(name = "created_at") val createdAt: Long,
+    @ColumnInfo(name = "updated_at") val updatedAt: Long = createdAt
+)
+
+@Serializable
+@Entity(
+    tableName = "done_records",
+    indices = [Index("date_key", name = "idx_done_date"),
+        Index("habit_id", "date_key", name = "idx_done_habit_date")]
+)
+data class DoneRecord(
+    @PrimaryKey val id: String = UUID.randomUUID().toString(),
+    @ColumnInfo(name = "date_key") val dateKey: String,
+    @ColumnInfo(name = "habit_id") val habitId: String? = null,
+    val title: String,
+    @ColumnInfo(name = "detail_note") val detailNote: String = "",
+    @ColumnInfo(name = "feynman_reflection") val feynmanReflection: String = "",
+    @ColumnInfo(name = "record_mode") val recordMode: RecordMode,
+    val quantity: Double? = null,
+    @ColumnInfo(name = "unit_label") val unitLabel: String = "",
+    @ColumnInfo(name = "reference_quantity_snapshot") val referenceQuantitySnapshot: Double =
+        if (recordMode == RecordMode.DURATION) ActionScoreConfig.DEFAULT_DURATION_REF_MINUTES else 1.0,
+    @ColumnInfo(name = "milestone_level") val milestoneLevel: MilestoneLevel? = null,
+    @ColumnInfo(name = "difficulty_score") val difficultyScore: Double = 1.0,
+    @ColumnInfo(name = "difficulty_locked") val difficultyLocked: Boolean = false,
+    @ColumnInfo(name = "difficulty_source") val difficultySource: DifficultySource = DifficultySource.HABIT_DEFAULT,
+    @ColumnInfo(name = "difficulty_reason") val difficultyReason: String = "",
+    @ColumnInfo(name = "task_raw_score") val taskRawScore: Double = 0.0,
+    val revision: Long = 1,
+    @ColumnInfo(name = "completed_at") val completedAt: Long,
+    @ColumnInfo(name = "updated_at") val updatedAt: Long = completedAt
+)
+
+@Serializable
+@Entity(tableName = "focus_sessions", indices = [Index("date_key", name = "idx_focus_date")])
+data class FocusSession(
+    @PrimaryKey val id: String = UUID.randomUUID().toString(),
+    @ColumnInfo(name = "date_key") val dateKey: String,
+    val mode: FocusMode,
+    val tag: String = "",
+    @ColumnInfo(name = "planned_seconds") val plannedSeconds: Int,
+    @ColumnInfo(name = "actual_seconds") val actualSeconds: Int,
+    @ColumnInfo(name = "pause_count") val pauseCount: Int = 0,
+    @ColumnInfo(name = "reset_count") val resetCount: Int = 0,
+    @ColumnInfo(name = "flow_state") val flowState: FlowState = FlowState.STEADY,
+    @ColumnInfo(name = "efficiency_factor") val efficiencyFactor: Double = 1.0,
+    @ColumnInfo(name = "started_at") val startedAt: Long,
+    @ColumnInfo(name = "ended_at") val endedAt: Long,
+    @ColumnInfo(name = "updated_at") val updatedAt: Long = endedAt
+)
+
+@Serializable
+@Entity(tableName = "daily_summaries")
+data class DailySummary(
+    @PrimaryKey @ColumnInfo(name = "date_key") val dateKey: String,
+    @ColumnInfo(name = "score_rules_version") val scoreRulesVersion: Int = ActionScoreConfig.SCORE_RULES_VERSION,
+    @ColumnInfo(name = "action_score") val actionScore: Int = 0,
+    @ColumnInfo(name = "task_raw_total") val taskRawTotal: Double = 0.0,
+    @ColumnInfo(name = "focus_total_seconds") val focusTotalSeconds: Long = 0,
+    @ColumnInfo(name = "focus_efficiency") val focusEfficiency: Double = 1.0,
+    @ColumnInfo(name = "focus_base_score") val focusBaseScore: Double = 0.0,
+    @ColumnInfo(name = "done_count") val doneCount: Int = 0,
+    @ColumnInfo(name = "summary_text") val summaryText: String = "",
+    @ColumnInfo(name = "summary_source") val summarySource: SummarySource = SummarySource.EMPTY,
+    @ColumnInfo(name = "is_user_locked") val isUserLocked: Boolean = false,
+    @ColumnInfo(name = "pending_ai_suggestion") val pendingAiSuggestion: String? = null,
+    @ColumnInfo(name = "last_record_fingerprint") val lastRecordFingerprint: String = "",
+    @ColumnInfo(name = "updated_at") val updatedAt: Long
+)
+
+@Serializable
+@Entity(tableName = "streak_shield_logs")
+data class StreakShieldLog(
+    @PrimaryKey @ColumnInfo(name = "date_key") val dateKey: String,
+    @ColumnInfo(name = "auto_applied") val autoApplied: Boolean = true,
+    @ColumnInfo(name = "created_at") val createdAt: Long
+)
