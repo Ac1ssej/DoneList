@@ -110,6 +110,20 @@ class DoneRepositoryTest {
         assertEquals(0, summary().actionScore)
     }
 
+    @Test fun sortingHabitsWithEqualInitialOrdersRespectsTheArchiveBoundary() = runBlocking {
+        val a = Habit(name = "阅读", category = "学习", recordMode = RecordMode.DURATION, createdAt = 1)
+        val b = a.copy(id = java.util.UUID.randomUUID().toString(), name = "写作", createdAt = 2)
+        repo.saveHabit(a)
+        repo.saveHabit(b)
+        repo.moveHabit(b.id, -1)
+        assertEquals(listOf(b.id, a.id), db.habits().ordered().map { it.id })
+        repo.archive(b.id)
+        repo.moveHabit(b.id, -1)
+        assertEquals(listOf(a.id, b.id), db.habits().ordered().map { it.id })
+        repo.archive(b.id, false)
+        assertEquals(listOf(b.id, a.id), db.habits().ordered().map { it.id })
+    }
+
     @Test fun habitLockSurvivesArchiveAndOfflineModeSkipsNetwork() = runBlocking {
         val habit = Habit(name = "科研", category = "科研", recordMode = RecordMode.MILESTONE,
             difficultyLocked = true, defaultDifficulty = 1.65, createdAt = 1)

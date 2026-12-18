@@ -60,10 +60,27 @@ class DoneRepository(
         onDataChanged()
     }
 
-    suspend fun archive(id: String) = importMutex.withLock {
+    suspend fun moveHabit(id: String, offset: Int) = importMutex.withLock {
+        val changed = db.withTransaction {
+            val rows = db.habits().ordered().toMutableList()
+            val index = rows.indexOfFirst { it.id == id }
+            val target = index + offset
+            if (index < 0 || target !in rows.indices || rows[index].isArchived != rows[target].isArchived)
+                return@withTransaction false
+            rows.add(target, rows.removeAt(index))
+            val now = System.currentTimeMillis()
+            db.habits().save(rows.mapIndexedNotNull { i, row ->
+                if (row.sortOrder == i) null else row.copy(sortOrder = i, updatedAt = now)
+            })
+            true
+        }
+        if (changed) onDataChanged()
+    }
+
+    suspend fun archive(id: String, archived: Boolean = true) = importMutex.withLock {
         val changed = db.withTransaction {
             val habit = db.habits().find(id) ?: return@withTransaction false
-            db.habits().save(listOf(habit.copy(isArchived = true, updatedAt = System.currentTimeMillis())))
+            db.habits().save(listOf(habit.copy(isArchived = archived, updatedAt = System.currentTimeMillis())))
             true
         }
         if (changed) onDataChanged()
@@ -103,7 +120,7 @@ class DoneRepository(
             )
             val scored = row.copy(taskRawScore = ActionScoreEngine.taskScore(row))
             db.doneRecords().save(listOf(scored))
-            recalculate(row.dateKey)
+            db.recalculate(row.dateKey)
             scored
         } ?: return@withLock false
         recordsChanged(saved.dateKey)
@@ -115,7 +132,7 @@ class DoneRepository(
         val day = db.withTransaction {
             val old = db.doneRecords().find(id) ?: return@withTransaction null
             db.doneRecords().delete(id)
-            recalculate(old.dateKey)
+            db.recalculate(old.dateKey)
             old.dateKey
         }
         if (day != null) recordsChanged(day)
@@ -144,7 +161,7 @@ class DoneRepository(
                 val count = db.doneRecords().updateDifficulty(row.id, row.revision, updated.difficultyScore,
                     result.source, result.reason.limitChars(40), ActionScoreEngine.taskScore(updated),
                     System.currentTimeMillis(), level)
-                if (count == 1) recalculate(row.dateKey)
+                if (count == 1) db.recalculate(row.dateKey)
                 count == 1
             }
             if (changed) recordsChanged(row.dateKey)
@@ -154,16 +171,6 @@ class DoneRepository(
     private fun recordsChanged(day: String) {
         onDataChanged()
         summaries.schedule(day)
-    }
-
-    private suspend fun recalculate(day: String) {
-        val records = db.doneRecords().forDay(day)
-        val stats = ActionScoreEngine.calculate(records, db.focusSessions().forDay(day))
-        val now = System.currentTimeMillis()
-        db.dailySummaries().ensure(DailySummary(day, updatedAt = now))
-        db.dailySummaries().updateStats(day, ActionScoreConfig.SCORE_RULES_VERSION, stats.actionScore,
-            stats.taskRawTotal, stats.focusTotalSeconds, stats.focusEfficiency, stats.focusBaseScore,
-            records.size, now)
     }
 
     suspend fun saveSummary(day: String, text: String) = importMutex.withLock {
@@ -186,4 +193,14 @@ class DoneRepository(
         jobs.forEach { it.cancel() }
         jobs.joinAll()
     }
+}
+
+internal suspend fun DoneListDatabase.recalculate(day: String) {
+    val records = doneRecords().forDay(day)
+    val stats = ActionScoreEngine.calculate(records, focusSessions().forDay(day))
+    val now = System.currentTimeMillis()
+    dailySummaries().ensure(DailySummary(day, updatedAt = now))
+    dailySummaries().updateStats(day, ActionScoreConfig.SCORE_RULES_VERSION, stats.actionScore,
+        stats.taskRawTotal, stats.focusTotalSeconds, stats.focusEfficiency, stats.focusBaseScore,
+        records.size, now)
 }

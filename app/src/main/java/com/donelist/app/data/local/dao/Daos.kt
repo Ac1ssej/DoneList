@@ -11,6 +11,9 @@ interface HabitDao {
     @Query("SELECT * FROM habits ORDER BY is_archived, sort_order, created_at, id")
     fun observe(): Flow<List<Habit>>
 
+    @Query("SELECT * FROM habits ORDER BY is_archived, sort_order, created_at, id")
+    suspend fun ordered(): List<Habit>
+
     @Query("SELECT * FROM habits WHERE id = :id")
     suspend fun find(id: String): Habit?
 
@@ -70,6 +73,15 @@ interface DoneRecordDao {
 
 @Dao
 interface FocusSessionDao {
+    @Query("SELECT * FROM focus_sessions WHERE id = :id")
+    suspend fun find(id: String): FocusSession?
+
+    @Query("UPDATE focus_sessions SET flow_state = :state, efficiency_factor = :eff, updated_at = :now WHERE id = :id")
+    suspend fun rate(id: String, state: FlowState, eff: Double, now: Long)
+
+    @Query("DELETE FROM focus_sessions WHERE id = :id")
+    suspend fun delete(id: String)
+
     @Query("SELECT * FROM focus_sessions WHERE date_key = :day AND actual_seconds >= 60 ORDER BY ended_at DESC, id")
     fun observe(day: String): Flow<List<FocusSession>>
 

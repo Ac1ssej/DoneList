@@ -1,16 +1,29 @@
 package com.donelist.app.data.local.prefs
 
 import android.content.Context
+import android.os.SystemClock
+import android.provider.Settings
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.donelist.app.domain.model.FocusMode
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
 private val Context.activeFocus by preferencesDataStore("active_focus")
+
+data class FocusTime(val elapsed: Long, val wall: Long, val boot: Int) {
+    companion object {
+        fun now(context: Context) = FocusTime(SystemClock.elapsedRealtime(), System.currentTimeMillis(),
+            Settings.Global.getInt(context.contentResolver, Settings.Global.BOOT_COUNT, -1))
+    }
+}
 
 @Serializable
 data class ActiveFocus(
@@ -26,21 +39,35 @@ data class ActiveFocus(
     val isRunning: Boolean,
     val pauseCount: Int,
     val resetCount: Int,
-    val startedAtWallMs: Long
+    val startedAtWallMs: Long,
+    val partialMs: Int = 0
 ) {
     enum class Phase { FOCUS, BREAK }
+
+    val expectedEndWallMs get() = anchorWallMs + (plannedSeconds - accumulatedSeconds) * 1000L - partialMs
+    fun elapsedMs(now: FocusTime): Long {
+        val delta = when {
+            !isRunning -> 0L
+            now.boot == bootCount && bootCount >= 0 -> now.elapsed - anchorElapsedMs
+            else -> now.wall - anchorWallMs
+        }
+        return accumulatedSeconds * 1000L + partialMs + delta.coerceAtLeast(0)
+    }
 }
 
-class ActiveFocusStore(context: Context) {
-    private val store = context.activeFocus
+class ActiveFocusStore(private val store: DataStore<Preferences>) {
+    constructor(context: Context) : this(context.activeFocus)
     private val session = stringPreferencesKey("session")
+    private val resets = intPreferencesKey("resets")
 
-    suspend fun current(): ActiveFocus? =
-        store.data.first()[session]?.let { Json.decodeFromString<ActiveFocus>(it) }
+    val data = store.data.map { row -> row[session]?.let { Json.decodeFromString<ActiveFocus>(it) } }
+    suspend fun current() = data.first()
+    suspend fun pendingResets() = store.data.first()[resets] ?: 0
 
-    suspend fun save(value: ActiveFocus?) {
+    suspend fun save(value: ActiveFocus?, pending: Int = 0) {
         store.edit {
             if (value == null) it.remove(session) else it[session] = Json.encodeToString(value)
+            if (pending == 0) it.remove(resets) else it[resets] = pending
         }
     }
 }

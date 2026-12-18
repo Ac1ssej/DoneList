@@ -5,6 +5,7 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import com.donelist.app.data.local.entity.DoneRecord
 import com.donelist.app.domain.model.RecordMode
+import com.donelist.app.domain.model.ThemeMode
 import java.time.LocalDate
 import java.time.YearMonth
 import kotlinx.coroutines.runBlocking
@@ -65,8 +66,42 @@ class TodayUiTest {
         onNodeWithText("deepseek-flash").assertExists()
         onNodeWithText("测试连接").assertIsNotEnabled()
         clickInDialog("保存设置")
+        settingsAndTimer()
         reviewAndGrowth()
         quickEntryBreakdownAndLockedSummary()
+    }
+
+    private fun settingsAndTimer() = with(compose) {
+        val container = (activity.application as DoneListApplication).container
+        onNodeWithText("设置与数据").assertIsDisplayed()
+        onNodeWithText("深色").performScrollTo().assertIsEnabled().performSemanticsAction(SemanticsActions.OnClick)
+        waitUntil(5000) { onAllNodes(hasText("深色") and isSelected()).fetchSemanticsNodes().isNotEmpty() }
+        assertEquals(ThemeMode.DARK, runBlocking { container.preferences.current().themeMode })
+        onNodeWithText("自动本地快照").performScrollTo().assertIsDisplayed()
+        onNodeWithText("导出 JSON").performScrollTo().assertIsEnabled()
+        onNodeWithText("导入 JSON").assertIsEnabled()
+        onNodeWithContentDescription("返回").performClick()
+        onNodeWithText("专注").performClick()
+        onNodeWithText("25:00").assertIsDisplayed()
+        onNodeWithText("番茄").performClick()
+        onNodeWithText("45m").performClick()
+        onNodeWithText("45:00").assertIsDisplayed()
+        onNodeWithText("正计时").performClick()
+        onNodeWithText("00:00").assertIsDisplayed()
+        org.robolectric.Shadows.shadowOf(activity.application).grantPermissions(android.Manifest.permission.POST_NOTIFICATIONS)
+        onNodeWithText("开始").performClick()
+        waitFor("暂停")
+        onNodeWithText("暂停").performClick()
+        waitFor("继续")
+        onNodeWithText("重置").performClick()
+        waitFor("开始")
+        assertEquals(null, runBlocking { container.activeFocus.current() })
+        onNodeWithText("今日独立专注流水").performScrollTo().assertExists()
+        runOnUiThread { activity.onNewIntent(android.content.Intent().putExtra(MainActivity.QUICK_ADD, true)) }
+        waitFor("记下已完成的事")
+        onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsActions.Dismiss))[0]
+            .performSemanticsAction(SemanticsActions.Dismiss)
+        onNodeWithContentDescription("随手记").assertIsDisplayed()
     }
 
     private fun reviewAndGrowth() = with(compose) {

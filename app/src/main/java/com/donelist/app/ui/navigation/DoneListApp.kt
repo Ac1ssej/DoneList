@@ -3,6 +3,7 @@ package com.donelist.app.ui.navigation
 import android.content.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -17,7 +18,8 @@ import androidx.navigation.compose.*
 import com.donelist.app.domain.model.ThemeMode
 import com.donelist.app.ui.growth.GrowthScreen
 import com.donelist.app.ui.review.ReviewScreen
-import com.donelist.app.ui.settings.AiSettings
+import com.donelist.app.ui.settings.SettingsScreen
+import com.donelist.app.ui.focus.FocusScreen
 import com.donelist.app.ui.theme.DoneListTheme
 import com.donelist.app.ui.today.*
 import java.time.LocalDate
@@ -30,16 +32,19 @@ private enum class Tab(val label: String, val icon: ImageVector) {
 }
 
 @Composable
-fun DoneListApp(vm: TodayViewModel = viewModel()) {
+fun DoneListApp(currentDate: LocalDate, quickAdd: Int, vm: TodayViewModel = viewModel()) {
     val prefs by vm.preferences.collectAsState()
     val nav = rememberNavController()
     val entry by nav.currentBackStackEntryAsState()
     val tab = Tab.entries.find { it.name == entry?.destination?.route } ?: Tab.TODAY
     val context = LocalContext.current
-    var today by remember { mutableStateOf(LocalDate.now()) }
+    var today by remember(currentDate) { mutableStateOf(currentDate) }
     DisposableEffect(context) {
         val receiver = object : BroadcastReceiver() {
-            override fun onReceive(context: Context, intent: Intent) { today = LocalDate.now() }
+            override fun onReceive(context: Context, intent: Intent) {
+                today = LocalDate.now()
+                vm.refreshWidget()
+            }
         }
         context.registerReceiver(receiver, IntentFilter(Intent.ACTION_DATE_CHANGED).apply {
             addAction(Intent.ACTION_TIME_CHANGED)
@@ -47,8 +52,14 @@ fun DoneListApp(vm: TodayViewModel = viewModel()) {
         })
         onDispose { context.unregisterReceiver(receiver) }
     }
-    var settings by remember { mutableStateOf(false) }
+    val settings = entry?.destination?.route == "settings"
     var adding by remember { mutableStateOf(false) }
+    LaunchedEffect(quickAdd) {
+        if (quickAdd > 0) {
+            nav.popBackStack(Tab.TODAY.name, false)
+            adding = true
+        }
+    }
     val notices = remember { SnackbarHostState() }
     LaunchedEffect(vm) { vm.notices.collect { notices.showSnackbar(it) } }
 
@@ -58,20 +69,24 @@ fun DoneListApp(vm: TodayViewModel = viewModel()) {
             topBar = {
                 Row(Modifier.fillMaxWidth().statusBarsPadding().padding(start = 20.dp, end = 8.dp),
                     verticalAlignment = Alignment.CenterVertically) {
-                    Text(tab.label, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-                    if (tab == Tab.TODAY) {
+                    if (settings) IconButton(onClick = { nav.popBackStack() }) {
+                        Icon(Icons.AutoMirrored.Outlined.ArrowBack, "返回")
+                    }
+                    Text(if (settings) "设置与数据" else tab.label, style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.Bold)
+                    if (!settings && tab == Tab.TODAY) {
                         Text(today.format(DateTimeFormatter.ofPattern("M 月 d 日  EEEE", Locale.CHINA)),
                             Modifier.padding(start = 12.dp), color = MaterialTheme.colorScheme.onSurfaceVariant,
                             style = MaterialTheme.typography.bodyMedium)
                     }
                     Spacer(Modifier.weight(1f))
-                    IconButton(onClick = { settings = true }, enabled = prefs != null) {
+                    if (!settings) IconButton(onClick = { nav.navigate("settings") }, enabled = prefs != null) {
                         Icon(Icons.Outlined.Settings, "设置")
                     }
                 }
             },
             bottomBar = {
-                NavigationBar(containerColor = MaterialTheme.colorScheme.surface, tonalElevation = 0.dp) {
+                if (!settings) NavigationBar(containerColor = MaterialTheme.colorScheme.surface, tonalElevation = 0.dp) {
                     Tab.entries.forEach { item ->
                         NavigationBarItem(
                             selected = item == tab, icon = { Icon(item.icon, null) }, label = { Text(item.label) },
@@ -90,7 +105,7 @@ fun DoneListApp(vm: TodayViewModel = viewModel()) {
                 }
             },
             floatingActionButton = {
-                if (tab == Tab.TODAY) FloatingActionButton(
+                if (!settings && tab == Tab.TODAY) FloatingActionButton(
                     onClick = { adding = true }, containerColor = MaterialTheme.colorScheme.primary
                 ) { Icon(Icons.Outlined.Add, "随手记") }
             }
@@ -101,15 +116,9 @@ fun DoneListApp(vm: TodayViewModel = viewModel()) {
                 }
                 composable(Tab.REVIEW.name) { ReviewScreen(today, vm) }
                 composable(Tab.GROWTH.name) { GrowthScreen(today, vm) }
-                composable(Tab.FOCUS.name) {
-                    Column(Modifier.fillMaxSize(), Arrangement.Center, Alignment.CenterHorizontally) {
-                        Icon(Tab.FOCUS.icon, null, Modifier.size(36.dp), MaterialTheme.colorScheme.primary)
-                        Text(Tab.FOCUS.label, Modifier.padding(12.dp), style = MaterialTheme.typography.titleLarge)
-                        Text("即将开放", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                }
+                composable(Tab.FOCUS.name) { prefs?.let { FocusScreen(today, it, vm) } }
+                composable("settings") { prefs?.let { SettingsScreen(it, vm) } }
             }
         }
-        if (settings) prefs?.let { AiSettings(it, vm) { settings = false } }
     }
 }

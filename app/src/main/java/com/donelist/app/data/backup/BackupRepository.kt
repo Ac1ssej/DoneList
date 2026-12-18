@@ -14,6 +14,8 @@ import java.nio.file.StandardCopyOption.*
 import java.time.Clock
 import java.time.LocalDate
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.encodeToString
@@ -32,10 +34,12 @@ class BackupRepository(
     private val scope: CoroutineScope,
     private val coordinator: BackupImportCoordinator,
     private val appVersionName: String,
-    private val clock: Clock = Clock.systemDefaultZone()
+    private val clock: Clock = Clock.systemDefaultZone(),
+    private val onImported: () -> Unit = {}
 ) {
     private val directory = File(filesDir, "auto_backups")
     private var scheduled: Job? = null
+    val snapshotRevision = MutableStateFlow(0)
 
     suspend fun exportJson(): String = withContext(Dispatchers.IO) {
         coordinator.mutex.withLock { snapshot() }
@@ -66,7 +70,10 @@ class BackupRepository(
             writeSnapshot("pre_import_$stamp.json", 3)
             db.withTransaction { applyData(data, merging) }
             withContext(NonCancellable) {
-                prefs.restore(data.preferences).also { scheduleAutoBackup() }
+                prefs.restore(data.preferences).also {
+                    scheduleAutoBackup()
+                    onImported()
+                }
             }
         }
     }
@@ -119,6 +126,13 @@ class BackupRepository(
         })
     }
 
+    suspend fun snapshots(): List<File> = withContext(Dispatchers.IO) {
+        val files = directory.listFiles().orEmpty().filter { it.isFile && it.extension == "json" }
+            .sortedByDescending { it.name }
+        files.filter { it.name.startsWith("auto_") }.take(7) +
+            files.filter { it.name.startsWith("pre_import_") }.take(3)
+    }
+
     @Synchronized
     fun scheduleAutoBackup() {
         scheduled?.cancel()
@@ -162,5 +176,6 @@ class BackupRepository(
             else Regex("""pre_import_\d+\.json""")
         directory.listFiles().orEmpty().filter { it != target && pattern.matches(it.name) }
             .sortedByDescending { it.name }.drop(keep - 1).forEach { it.delete() }
+        snapshotRevision.update { it + 1 }
     }
 }

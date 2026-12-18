@@ -30,7 +30,7 @@ internal fun Sheet(title: String, close: () -> Unit, content: @Composable Column
 }
 
 @Composable
-private fun Choices(items: List<String>, selected: Int, choose: (Int) -> Unit) {
+internal fun Choices(items: List<String>, selected: Int, choose: (Int) -> Unit) {
     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         items.forEachIndexed { i, name ->
             FilterChip(selected == i, onClick = { choose(i) }, label = { Text(name) })
@@ -186,6 +186,8 @@ internal fun HabitEditor(old: Habit?, vm: TodayViewModel, close: () -> Unit) {
             close()
         }, modifier = Modifier.fillMaxWidth(), enabled = name.isNotBlank() && reference.positive() != null &&
             (minimum.isBlank() || minimum.positive() != null)) { Text("保存习惯") }
-        if (old != null) TextButton(onClick = { vm.submit { vm.done.archive(old.id) }; close() }) { Text("归档习惯") }
+        if (old != null) TextButton(onClick = { vm.submit { vm.done.archive(old.id, !old.isArchived) }; close() }) {
+            Text(if (old.isArchived) "取消归档" else "归档习惯")
+        }
     }
 }
