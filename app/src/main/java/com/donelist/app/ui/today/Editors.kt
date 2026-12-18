@@ -11,6 +11,9 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.donelist.app.data.local.entity.*
 import com.donelist.app.domain.model.*
+import java.time.LocalDate
+import java.time.LocalTime
+import java.time.ZoneId
 import kotlin.math.roundToInt
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -74,7 +77,9 @@ internal fun RecordEditor(day: String, old: DoneRecord?, preset: Habit?, habits:
     var reflection by remember { mutableStateOf(old?.feynmanReflection.orEmpty()) }
     var manual by remember { mutableStateOf<Double?>(null) }
     var confirmDelete by remember { mutableStateOf(false) }
-    Sheet(if (old == null) "记下已完成的事" else "编辑记录", close) {
+    val date = LocalDate.parse(day)
+    val historical = date != LocalDate.now()
+    Sheet(if (old != null) "编辑记录" else if (historical) "补记 · $day" else "记下已完成的事", close) {
         if (options.isNotEmpty()) Choices(listOf("不关联") + options.map { it.name },
             options.indexOfFirst { it.id == habit?.id } + 1) { index ->
             val next = options.getOrNull(index - 1)
@@ -111,7 +116,8 @@ internal fun RecordEditor(day: String, old: DoneRecord?, preset: Habit?, habits:
         }
         val staged = mode == RecordMode.MILESTONE
         Button(onClick = {
-            val base = old ?: DoneRecord(dateKey = day, title = title, recordMode = mode, completedAt = System.currentTimeMillis())
+            val completedAt = date.atTime(LocalTime.now()).atZone(ZoneId.systemDefault()).toInstant()
+            val base = old ?: DoneRecord(dateKey = day, title = title, recordMode = mode, completedAt = completedAt.toEpochMilli())
             val reference = previous?.takeIf { it.recordMode == mode }?.referenceQuantitySnapshot
                 ?: habit?.takeIf { it.recordMode == mode }?.referenceQuantity
                 ?: if (mode == RecordMode.DURATION) 60.0 else 1.0

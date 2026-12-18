@@ -2,6 +2,10 @@ package com.donelist.app.data.backup
 
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.room.Room
+import com.donelist.app.data.ai.HybridAiRouter
+import com.donelist.app.data.repository.DoneRepository
+import com.donelist.app.domain.engine.RealtimeSummaryCoordinator
+import kotlinx.coroutines.flow.first
 import com.donelist.app.data.local.DoneListDatabase
 import com.donelist.app.data.local.entity.*
 import com.donelist.app.data.local.prefs.UserPreferences
@@ -90,6 +94,108 @@ class BackupRepositoryTest {
         }
         assertEquals(empty, exported())
         assertEquals("secret-test-value", prefs.current().aiApiKey)
+    }
+
+    @Test fun importedHistoryDrivesCalendarTrendMemoriesStreakAndGrowthTogether() = runBlocking {
+        val today = LocalDate.parse("2026-01-08")
+        val ai = HybridAiRouter(prefs::current)
+        val doneRepo = DoneRepository(db, ai, RealtimeSummaryCoordinator(db, ai, io), io, kotlinx.coroutines.sync.Mutex())
+        fun record(ago: Long, note: String = "") = done.copy(id = UUID.randomUUID().toString(),
+            dateKey = today.minusDays(ago).toString(), feynmanReflection = note, unitLabel = "题",
+            taskRawScore = 20.0, completedAt = 100 - ago)
+        val rows = listOf(record(30, "一个月前"), record(7, "元旦复盘"), record(0, "  ")) +
+            (8L..13L).map { record(it) } + (0L..4L).map { record(it) }
+        val focus = listOf(session.copy(dateKey = "2026-01-03", actualSeconds = 900),
+            session.copy(id = UUID.randomUUID().toString(), dateKey = "2025-12-11", actualSeconds = 899))
+        val data = sample.copy(habits = listOf(habit.copy(isArchived = true)), doneRecords = rows,
+            focusSessions = focus, dailySummaries = listOf(locked.copy(dateKey = "2026-01-01", actionScore = 100)))
+        repository(Clock.offset(clock, Duration.ofDays(-2))).importJson(json(data), REPLACE_ALL)
+        val history = doneRepo.growth(today).first()
+        // 12 regular days at 21, one split day at 28 and two focus-only days at 4 each.
+        assertEquals(288L, history.total)
+        assertEquals(14, history.streak.activeDays)
+        assertEquals(498L, history.map.xp)
+        assertEquals("静溪渡口", history.map.current.name)
+        assertEquals(14, history.streak.currentStreak)
+        assertEquals(1, history.streak.shields)
+        assertEquals(setOf(LocalDate.parse("2026-01-02")), history.streak.protectedDates)
+        assertEquals("2026-01-02", db.shieldLogs().all().single().dateKey)
+        assertEquals(16, history.weeks.size)
+        assertTrue(history.weeks.all { it.size == 7 })
+        assertNull(history.weeks.last()[4])
+        assertEquals(today, history.weeks.last()[3]?.date)
+        assertEquals(28, history.weeks.last()[3]?.score)
+        val january = doneRepo.month(YearMonth.from(today)).first().flatten().filterNotNull()
+        assertEquals(31, january.size)
+        assertEquals(21, january.first().score)
+        assertEquals(4, january[2].score)
+        assertEquals(2, january[7].level)
+        assertEquals(january.take(8), history.weeks.flatten().filterNotNull().takeLast(8))
+        assertEquals(900, doneRepo.focus("2026-01-03").first().single().actualSeconds)
+        val trend = doneRepo.trend(habit.id, today).first()
+        assertTrue(doneRepo.habits.first().single().isArchived)
+        assertEquals(13, trend.activeDays)
+        assertEquals(mapOf("题" to 14.0), trend.totals)
+        assertEquals(30, trend.daily.size)
+        assertEquals(13.0, trend.daily.sum(), 0.0)
+        assertEquals(2.0, trend.daily.last(), 0.0)
+        assertEquals(267.8787878788, trend.contribution, 1e-7)
+        assertEquals("2026-01-08", trend.records.first().dateKey)
+        assertEquals(listOf("元旦复盘", "一个月前"), doneRepo.reflections().first().map { it.feynmanReflection })
+        val memories = doneRepo.memories(today).first()
+        assertEquals(listOf(7, 30), memories.map { it.daysAgo })
+        assertEquals("手写总结", memories.first().summary?.summaryText)
+        assertEquals("2025-12-09", memories.last().records.single().dateKey)
+        assertTrue(doneRepo.memories(today.plusMonths(2)).first().isEmpty())
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test fun successfulBusinessWritesScheduleVerifiedSnapshotsAfterCommit() = runBlocking {
+        val gate = BackupImportCoordinator({ false })
+        val backup = BackupRepository(db, prefs, folder.root, background, gate, "1.0.0", clock)
+        val count = java.util.concurrent.atomic.AtomicInteger()
+        val changed = {
+            count.incrementAndGet()
+            backup.scheduleAutoBackup()
+        }
+        prefs.update { it.copy(aiMode = AiMode.OFFLINE_ONLY) }
+        val ai = HybridAiRouter(prefs::current)
+        val coordinator = RealtimeSummaryCoordinator(db, ai, io, changed)
+        val business = DoneRepository(db, ai, coordinator, io, gate.mutex, changed)
+        business.saveHabit(habit.copy(name = "新名字"))
+        business.archive(habit.id)
+        val extra = done.copy(id = UUID.randomUUID().toString())
+        business.add(extra, 1.0)
+        assertTrue(business.edit(extra.copy(title = "已更新"), 1.1))
+        assertFalse(business.edit(extra, 1.0))
+        business.delete(extra.id)
+        business.delete(extra.id)
+        business.saveSummary(day, "锁定")
+        business.refresh(day).join()
+        val suggestion = requireNotNull(db.dailySummaries().find(day)?.pendingAiSuggestion)
+        assertFalse(business.acceptSuggestion(day, "错误建议"))
+        assertTrue(business.acceptSuggestion(day, suggestion))
+        assertEquals(8, count.get())
+        business.reevaluate(done.id)
+        withTimeout(5000) { while (count.get() < 10) delay(10) }
+        business.refresh(day).join()
+        assertEquals(11, count.get())
+        dispatcher.scheduler.advanceTimeBy(4999)
+        assertFalse(directory.exists())
+        dispatcher.scheduler.advanceTimeBy(1)
+        withTimeout(5000) {
+            while (background.coroutineContext.job.children.any()) {
+                dispatcher.scheduler.runCurrent()
+                delay(10)
+            }
+        }
+        val file = directory.listFiles()!!.single()
+        assertEquals("auto_$day.json", file.name)
+        val saved = BackupValidator.parse(file.readText()).data
+        assertTrue(saved.habits.single().isArchived)
+        assertEquals("新名字", saved.habits.single().name)
+        assertEquals(DifficultySource.AI_OFFLINE, saved.doneRecords.single().difficultySource)
+        assertEquals(db.dailySummaries().all(), saved.dailySummaries)
     }
 
     @Test fun invalidBackupsNeverTouchStorage() = runBlocking {

@@ -7,7 +7,9 @@ import com.donelist.app.data.local.entity.*
 import com.donelist.app.domain.engine.*
 import com.donelist.app.domain.model.*
 import java.time.LocalDate
+import java.time.YearMonth
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
@@ -16,12 +18,38 @@ class DoneRepository(
     private val ai: HybridAiRouter,
     private val summaries: RealtimeSummaryCoordinator,
     scope: CoroutineScope,
-    private val importMutex: Mutex
+    private val importMutex: Mutex,
+    private val onDataChanged: () -> Unit = {}
 ) {
     private val evaluations = CoroutineScope(scope.coroutineContext + SupervisorJob(scope.coroutineContext.job))
     val habits = db.habits().observe()
     fun records(day: String) = db.doneRecords().observe(day)
     fun summary(day: String) = db.dailySummaries().observe(day)
+    fun focus(day: String) = db.focusSessions().observe(day)
+    fun reflections() = db.doneRecords().reflections().map { rows -> rows.filter { it.feynmanReflection.isNotBlank() } }
+
+    fun month(month: YearMonth) = db.dailySummaries()
+        .activity(month.atDay(1).toString(), month.atEndOfMonth().toString())
+        .map { HistoryStats.month(month, it) }
+
+    fun growth(today: LocalDate) = db.dailySummaries().activity("0001-01-01", today.toString())
+        .distinctUntilChanged().map { HistoryStats.growth(today, it) }.flowOn(Dispatchers.Default)
+
+    fun trend(id: String, today: LocalDate) = db.doneRecords().forHabit(id)
+        .map { HistoryStats.trend(today, it) }.flowOn(Dispatchers.Default)
+
+    fun memories(today: LocalDate): Flow<List<MemoryDay>> {
+        val dates = listOf(7, 30).associateWith { today.minusDays(it.toLong()).toString() }
+        val keys = dates.values.toList()
+        return combine(db.doneRecords().memories(keys), db.dailySummaries().memories(keys)) { rows, summaries ->
+            dates.mapNotNull { (ago, key) ->
+                val records = rows.filter { it.dateKey == key }
+                val summary = summaries.find { it.dateKey == key }
+                if (records.isEmpty() && (summary?.focusTotalSeconds ?: 0L) < 60L) null
+                else MemoryDay(ago, LocalDate.parse(key), records, summary)
+            }
+        }
+    }
 
     suspend fun saveHabit(habit: Habit) = importMutex.withLock {
         require(habit.name.isNotBlank() && habit.category.isNotBlank())
@@ -29,13 +57,16 @@ class DoneRepository(
         habit.minBaselineQuantity?.let { require(it.isFinite() && it > 0) }
         require(habit.defaultDifficulty in 0.6..2.0)
         db.habits().save(listOf(habit.copy(updatedAt = System.currentTimeMillis())))
+        onDataChanged()
     }
 
     suspend fun archive(id: String) = importMutex.withLock {
-        db.withTransaction {
-            val habit = db.habits().find(id) ?: return@withTransaction
+        val changed = db.withTransaction {
+            val habit = db.habits().find(id) ?: return@withTransaction false
             db.habits().save(listOf(habit.copy(isArchived = true, updatedAt = System.currentTimeMillis())))
+            true
         }
+        if (changed) onDataChanged()
     }
 
     suspend fun add(record: DoneRecord, manual: Double? = null) = save(record, manual, editing = false)
@@ -75,7 +106,7 @@ class DoneRepository(
             recalculate(row.dateKey)
             scored
         } ?: return@withLock false
-        summaries.schedule(saved.dateKey)
+        recordsChanged(saved.dateKey)
         if (!saved.difficultyLocked) evaluate(saved, manualRequest = false)
         true
     }
@@ -87,7 +118,7 @@ class DoneRepository(
             recalculate(old.dateKey)
             old.dateKey
         }
-        if (day != null) summaries.schedule(day)
+        if (day != null) recordsChanged(day)
     }
 
     suspend fun reevaluate(id: String) = importMutex.withLock {
@@ -98,6 +129,7 @@ class DoneRepository(
             db.doneRecords().save(listOf(unlocked))
             unlocked
         } ?: return@withLock
+        onDataChanged()
         evaluate(row, manualRequest = true)
     }
 
@@ -115,8 +147,13 @@ class DoneRepository(
                 if (count == 1) recalculate(row.dateKey)
                 count == 1
             }
-            if (changed) summaries.schedule(row.dateKey)
+            if (changed) recordsChanged(row.dateKey)
         }
+    }
+
+    private fun recordsChanged(day: String) {
+        onDataChanged()
+        summaries.schedule(day)
     }
 
     private suspend fun recalculate(day: String) {
@@ -135,10 +172,11 @@ class DoneRepository(
             db.dailySummaries().ensure(DailySummary(day, updatedAt = now))
             db.dailySummaries().edit(day, text, now)
         }
+        onDataChanged()
     }
 
     suspend fun acceptSuggestion(day: String, expected: String) =
-        importMutex.withLock { summaries.accept(day, expected) }
+        importMutex.withLock { summaries.accept(day, expected).also { if (it) onDataChanged() } }
 
     suspend fun refresh(day: String) = importMutex.withLock { summaries.schedule(day, immediate = true) }
     fun refreshing(day: String) = summaries.refreshing(day)

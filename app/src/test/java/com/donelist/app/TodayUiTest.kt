@@ -3,6 +3,10 @@ package com.donelist.app
 import androidx.compose.ui.test.*
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import com.donelist.app.data.local.entity.DoneRecord
+import com.donelist.app.domain.model.RecordMode
+import java.time.LocalDate
+import java.time.YearMonth
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -32,7 +36,7 @@ class TodayUiTest {
         compose.waitUntil(10000) { compose.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty() }
     }
 
-    @Test fun todayHabitAndQuickEntryWithSummaryAndSettings() = with(compose) {
+    @Test fun todayReviewAndGrowthShareSavedRecords() = with(compose) {
         assertTrue(activity.hasWindowFocus() || activity.window.decorView.isAttachedToWindow)
         onNodeWithText("新建习惯").performClick()
         onAllNodes(hasSetTextAction())[0].performTextInput("每日刷题")
@@ -61,7 +65,71 @@ class TodayUiTest {
         onNodeWithText("deepseek-flash").assertExists()
         onNodeWithText("测试连接").assertIsNotEnabled()
         clickInDialog("保存设置")
+        reviewAndGrowth()
         quickEntryBreakdownAndLockedSummary()
+    }
+
+    private fun reviewAndGrowth() = with(compose) {
+        val app = activity.application as DoneListApplication
+        val today = LocalDate.now()
+        val past = today.minusDays(7)
+        runBlocking {
+            val habit = app.container.database.habits().all().single()
+            app.container.done.add(DoneRecord(
+                dateKey = past.toString(), title = "单调队列", habitId = habit.id,
+                recordMode = RecordMode.QUANTIFIABLE, quantity = 1.0, unitLabel = "题",
+                feynmanReflection = "先淘汰过期下标", completedAt = 1
+            ), manual = 1.0)
+            app.container.done.archive(habit.id)
+        }
+        onNodeWithText("回顾").performClick()
+        onNodeWithContentDescription("上个月").performClick()
+        onNodeWithText("今天").performClick()
+        if (YearMonth.from(past) != YearMonth.from(today)) onNodeWithContentDescription("上个月").performClick()
+        val date = "$past，行动力 21"
+        waitUntil(5000) { onAllNodesWithContentDescription(date).fetchSemanticsNodes().isNotEmpty() }
+        onNodeWithContentDescription(date).performSemanticsAction(SemanticsActions.OnClick)
+        waitFor("行动力  21")
+        val calendar = onNode(hasScrollToIndexAction())
+        calendar.performScrollToNode(hasText("＋  补记"))
+        onNodeWithText("＋  补记").performScrollTo().performClick()
+        onNodeWithText("补记 · $past").assertExists()
+        // A summary arriving while the editor is open can push records outside the lazy viewport.
+        val summary = "今天完成了单调队列练习。\n".repeat(8)
+        runBlocking { app.container.done.saveSummary(past.toString(), summary) }
+        waitFor(summary)
+        onAllNodes(hasSetTextAction())[0].performTextInput("补记阅读")
+        clickInDialog("保存记录")
+        calendar.performScrollToNode(hasText("＋  补记"))
+        waitFor("已完成  2")
+        runBlocking {
+            val added = app.container.database.doneRecords().forDay(past.toString()).single { it.title == "补记阅读" }
+            val localDate = java.time.Instant.ofEpochMilli(added.completedAt).atZone(java.time.ZoneId.systemDefault()).toLocalDate()
+            assertEquals(past, localDate)
+        }
+        calendar.performScrollToNode(hasText("补记阅读"))
+        onNodeWithText("补记阅读").performScrollTo().performClick()
+        onNodeWithText("编辑记录").assertExists()
+        clickInDialog("删除记录")
+        onNodeWithText("删除").performSemanticsAction(SemanticsActions.OnClick)
+        waitFor("已完成  1")
+        onNodeWithText("按项目趋势").performClick()
+        waitFor("每日刷题 · 已归档")
+        waitFor("累计  1 题")
+        onNodeWithText("单调队列").assertExists()
+        onNodeWithText("复盘金句").performClick()
+        waitFor("先淘汰过期下标")
+        onNodeWithText("成长").performClick()
+        waitFor("36 XP")
+        onNodeWithText("当前 · 启程营地").assertExists()
+        onNodeWithContentDescription("启程营地，已点亮").assertExists()
+        onNodeWithContentDescription(date).performSemanticsAction(SemanticsActions.OnClick)
+        waitFor("$past  ·  21 分")
+        onNodeWithContentDescription("晨光林径，未解锁").performClick()
+        onNodeWithText("还差 84 XP").assertExists()
+        onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsActions.Dismiss))[0]
+            .performSemanticsAction(SemanticsActions.Dismiss)
+        onNodeWithText("今日").performClick()
     }
 
     private fun quickEntryBreakdownAndLockedSummary() = with(compose) {

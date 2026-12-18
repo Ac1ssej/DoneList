@@ -1,7 +1,6 @@
 package com.donelist.app.di
 
 import android.content.Context
-import androidx.room.InvalidationTracker
 import androidx.room.Room
 import com.donelist.app.data.ai.HybridAiRouter
 import com.donelist.app.data.repository.DoneRepository
@@ -20,12 +19,14 @@ class AppContainer(context: Context) {
     val preferences = UserPreferencesStore(context)
     val activeFocus = ActiveFocusStore(context)
     private val ai = HybridAiRouter(preferences::current)
-    private val summaries = RealtimeSummaryCoordinator(database, ai, scope)
+    private val summaries = RealtimeSummaryCoordinator(database, ai, scope, ::onDataChanged)
     private val imports = BackupImportCoordinator(
         focusActive = { activeFocus.current() != null },
         cancelPendingTasks = ::cancelPendingTasks
     )
-    val done = DoneRepository(database, ai, summaries, scope, imports.mutex)
+    val done = DoneRepository(database, ai, summaries, scope, imports.mutex, ::onDataChanged)
+
+    private fun onDataChanged() = backup.scheduleAutoBackup()
 
     private suspend fun cancelPendingTasks() {
         done.cancelPending()
@@ -44,12 +45,7 @@ class AppContainer(context: Context) {
     )
 
     init {
-        database.invalidationTracker.addObserver(object : InvalidationTracker.Observer(
-            "habits", "done_records", "focus_sessions", "daily_summaries", "streak_shield_logs"
-        ) {
-            override fun onInvalidated(tables: Set<String>) = backup.scheduleAutoBackup()
-        })
         preferences.data.map { it.copy(aiApiKey = "", lastAutoBackupDate = null) }
-            .distinctUntilChanged().drop(1).onEach { backup.scheduleAutoBackup() }.launchIn(scope)
+            .distinctUntilChanged().drop(1).onEach { onDataChanged() }.launchIn(scope)
     }
 }

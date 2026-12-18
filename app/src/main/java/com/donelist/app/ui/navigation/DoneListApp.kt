@@ -15,6 +15,8 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.compose.*
 import com.donelist.app.domain.model.ThemeMode
+import com.donelist.app.ui.growth.GrowthScreen
+import com.donelist.app.ui.review.ReviewScreen
 import com.donelist.app.ui.settings.AiSettings
 import com.donelist.app.ui.theme.DoneListTheme
 import com.donelist.app.ui.today.*
@@ -97,13 +99,13 @@ fun DoneListApp(vm: TodayViewModel = viewModel()) {
                 composable(Tab.TODAY.name) {
                     key(today) { TodayScreen(today.toString(), vm, adding) { adding = false } }
                 }
-                Tab.entries.drop(1).forEach { page ->
-                    composable(page.name) {
-                        Column(Modifier.fillMaxSize(), Arrangement.Center, Alignment.CenterHorizontally) {
-                            Icon(page.icon, null, Modifier.size(36.dp), MaterialTheme.colorScheme.primary)
-                            Text(page.label, Modifier.padding(12.dp), style = MaterialTheme.typography.titleLarge)
-                            Text("即将开放", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
+                composable(Tab.REVIEW.name) { ReviewScreen(today, vm) }
+                composable(Tab.GROWTH.name) { GrowthScreen(today, vm) }
+                composable(Tab.FOCUS.name) {
+                    Column(Modifier.fillMaxSize(), Arrangement.Center, Alignment.CenterHorizontally) {
+                        Icon(Tab.FOCUS.icon, null, Modifier.size(36.dp), MaterialTheme.colorScheme.primary)
+                        Text(Tab.FOCUS.label, Modifier.padding(12.dp), style = MaterialTheme.typography.titleLarge)
+                        Text("即将开放", color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
             }

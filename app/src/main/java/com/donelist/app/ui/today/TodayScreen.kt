@@ -98,7 +98,7 @@ fun TodayScreen(day: String, vm: TodayViewModel, adding: Boolean, closeAdd: () -
 }
 
 @Composable
-private fun Panel(click: (() -> Unit)? = null, content: @Composable ColumnScope.() -> Unit) {
+internal fun Panel(click: (() -> Unit)? = null, content: @Composable ColumnScope.() -> Unit) {
     Surface(Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.large, color = palette.surface,
         border = BorderStroke(1.dp, palette.outlineVariant)) {
         val action = if (click == null) Modifier else Modifier.clickable(onClick = click)
@@ -196,7 +196,7 @@ private fun SummaryCard(summary: DailySummary, busy: Boolean, vm: TodayViewModel
 }
 
 @Composable
-private fun RecordCard(record: DoneRecord, habit: Habit?, click: () -> Unit) = with(record) {
+internal fun RecordCard(record: DoneRecord, habit: Habit?, click: () -> Unit) = with(record) {
     Panel(click) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(title, Modifier.weight(1f), style = type.titleMedium, fontWeight = FontWeight.SemiBold)

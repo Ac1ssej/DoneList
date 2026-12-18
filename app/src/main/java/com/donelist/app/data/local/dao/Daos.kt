@@ -2,6 +2,7 @@ package com.donelist.app.data.local.dao
 
 import androidx.room.*
 import com.donelist.app.data.local.entity.*
+import com.donelist.app.domain.engine.ActivityDay
 import com.donelist.app.domain.model.*
 import kotlinx.coroutines.flow.Flow
 
@@ -25,6 +26,15 @@ interface HabitDao {
 
 @Dao
 interface DoneRecordDao {
+    @Query("SELECT * FROM done_records WHERE habit_id = :id ORDER BY date_key DESC, completed_at DESC, id")
+    fun forHabit(id: String): Flow<List<DoneRecord>>
+
+    @Query("SELECT * FROM done_records WHERE TRIM(feynman_reflection) != '' ORDER BY date_key DESC, completed_at DESC, id")
+    fun reflections(): Flow<List<DoneRecord>>
+
+    @Query("SELECT * FROM done_records WHERE date_key IN (:dates) ORDER BY completed_at DESC, id")
+    fun memories(dates: List<String>): Flow<List<DoneRecord>>
+
     @Query("SELECT * FROM done_records WHERE date_key = :day ORDER BY completed_at DESC, id")
     fun observe(day: String): Flow<List<DoneRecord>>
 
@@ -60,6 +70,9 @@ interface DoneRecordDao {
 
 @Dao
 interface FocusSessionDao {
+    @Query("SELECT * FROM focus_sessions WHERE date_key = :day AND actual_seconds >= 60 ORDER BY ended_at DESC, id")
+    fun observe(day: String): Flow<List<FocusSession>>
+
     @Query("SELECT * FROM focus_sessions WHERE date_key = :day AND actual_seconds >= 60 ORDER BY id")
     suspend fun forDay(day: String): List<FocusSession>
 
@@ -78,6 +91,15 @@ interface FocusSessionDao {
 
 @Dao
 interface DailySummaryDao {
+    @Query("""
+        SELECT date_key AS dateKey, action_score AS actionScore, done_count AS doneCount,
+            focus_total_seconds AS focusSeconds FROM daily_summaries WHERE date_key BETWEEN :start AND :end
+    """)
+    fun activity(start: String, end: String): Flow<List<ActivityDay>>
+
+    @Query("SELECT * FROM daily_summaries WHERE date_key IN (:dates)")
+    fun memories(dates: List<String>): Flow<List<DailySummary>>
+
     @Query("SELECT * FROM daily_summaries WHERE date_key = :day")
     fun observe(day: String): Flow<DailySummary?>
 

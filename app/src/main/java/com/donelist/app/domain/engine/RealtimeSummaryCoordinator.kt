@@ -16,7 +16,8 @@ import kotlinx.coroutines.flow.StateFlow
 class RealtimeSummaryCoordinator(
     private val db: DoneListDatabase,
     private val ai: AiEngine,
-    private val scope: CoroutineScope
+    private val scope: CoroutineScope,
+    private val onDataChanged: () -> Unit = {}
 ) {
     private class DateJobState {
         val requestSeq = AtomicLong()
@@ -86,14 +87,16 @@ class RealtimeSummaryCoordinator(
         if (!force && !empty && last == expected) return
         val result = if (empty) SummaryGeneration("", SummarySource.EMPTY) else ai.generateDailySummary(input)
         currentCoroutineContext().ensureActive()
-        db.withTransaction {
-            if (fingerprint(context(day)) != expected || seq != state.requestSeq.get()) return@withTransaction
+        val written = db.withTransaction {
+            if (fingerprint(context(day)) != expected || seq != state.requestSeq.get()) return@withTransaction false
             val now = System.currentTimeMillis()
             val dao = db.dailySummaries()
             dao.ensure(DailySummary(day, updatedAt = now))
             dao.publish(day, result.text, result.source, expected, now)
             state.suggestion = result.takeIf { !empty && dao.find(day)?.isUserLocked == true }
+            true
         }
+        if (written) onDataChanged()
     }
 
     suspend fun accept(day: String, expected: String): Boolean {
