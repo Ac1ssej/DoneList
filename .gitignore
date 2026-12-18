@@ -7,3 +7,4 @@ keystore.properties
 build/
 .idea/
 *.iml
+releases/
