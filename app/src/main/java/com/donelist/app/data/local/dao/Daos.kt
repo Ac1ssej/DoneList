@@ -241,6 +241,7 @@ interface TagHistoryDao {
         SELECT label FROM (
             SELECT trim(tag, $WHITESPACE) AS label, ended_at AS used FROM focus_sessions
             UNION ALL SELECT trim(tag, $WHITESPACE), completed_at FROM done_records
+            UNION ALL SELECT trim(tag, $WHITESPACE), updated_at FROM plan_items WHERE is_archived = 0
             UNION ALL SELECT trim(name, $WHITESPACE), updated_at FROM habits WHERE is_archived = 0
         )
         WHERE label != '' AND label NOT IN (SELECT tag FROM hidden_tags)

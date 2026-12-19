@@ -89,13 +89,14 @@ class FocusRepository(
                             timer.mode, timer.tag, timer.plannedSeconds, if (due) timer.plannedSeconds else seconds,
                             timer.pauseCount, timer.resetCount, startedAt = timer.startedAtWallMs,
                             endedAt = end, updatedAt = now.wall)
-                        val scored = row.copy(efficiencyFactor = ActionScoreEngine.efficiency(row))
-                        val inserted = db.withTransaction {
-                            val added = db.focusSessions().insertOnce(scored) != -1L
-                            if (added) db.recalculate(row.dateKey)
-                            added
+                        db.withTransaction {
+                            val id = timer.planItemId?.takeIf { db.plans().item(it) != null }
+                            val scored = row.copy(efficiencyFactor = ActionScoreEngine.efficiency(row),
+                                planItemId = id, planMatchLocked = id != null || timer.planItemId == null && timer.planMatchLocked)
+                            if (db.focusSessions().insertOnce(scored) == -1L) return@withTransaction null
+                            db.recalculate(row.dateKey)
+                            scored
                         }
-                        scored.takeIf { inserted }
                     }
                     store.save(null)
                     onTimer(null, false)

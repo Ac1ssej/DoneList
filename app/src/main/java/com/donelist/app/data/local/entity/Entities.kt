@@ -35,7 +35,7 @@ data class Habit(
     tableName = "done_records",
     indices = [Index("date_key", name = "idx_done_date"),
         Index("habit_id", "date_key", name = "idx_done_habit_date"),
-        Index("source_focus_id", name = "idx_done_source_focus")]
+        Index("source_focus_id", name = "idx_done_source_focus"), Index("plan_item_id", name = "idx_done_plan_item")]
 )
 data class DoneRecord(
     @PrimaryKey val id: String = UUID.randomUUID().toString(),
@@ -61,11 +61,14 @@ data class DoneRecord(
     @ColumnInfo(defaultValue = "''") val tag: String = "",
     @ColumnInfo(name = "source_focus_id") val sourceFocusId: String? = null,
     @ColumnInfo(name = "is_ai_extracted", defaultValue = "0") val isAiExtracted: Boolean = false,
-    @ColumnInfo(name = "user_edited", defaultValue = "0") val userEdited: Boolean = false
+    @ColumnInfo(name = "user_edited", defaultValue = "0") val userEdited: Boolean = false,
+    @ColumnInfo(name = "plan_item_id") val planItemId: String? = null,
+    @ColumnInfo(name = "matched_substeps_json", defaultValue = "'[]'") val matchedSubstepsJson: String = "[]"
 )
 
 @Serializable
-@Entity(tableName = "focus_sessions", indices = [Index("date_key", name = "idx_focus_date")])
+@Entity(tableName = "focus_sessions", indices = [Index("date_key", name = "idx_focus_date"),
+    Index("plan_item_id", name = "idx_focus_plan_item")])
 data class FocusSession(
     @PrimaryKey val id: String = UUID.randomUUID().toString(),
     @ColumnInfo(name = "date_key") val dateKey: String,
@@ -86,7 +89,10 @@ data class FocusSession(
     @ColumnInfo(name = "intensity_locked", defaultValue = "0") val intensityLocked: Boolean = false,
     @ColumnInfo(defaultValue = "'TIMER'") val source: FocusSource = FocusSource.TIMER,
     @ColumnInfo(name = "extraction_status", defaultValue = "'NONE'") val extractionStatus: ExtractionStatus = ExtractionStatus.NONE,
-    @ColumnInfo(defaultValue = "1") val revision: Long = 1
+    @ColumnInfo(defaultValue = "1") val revision: Long = 1,
+    @ColumnInfo(name = "plan_item_id") val planItemId: String? = null,
+    @ColumnInfo(name = "matched_substeps_json", defaultValue = "'[]'") val matchedSubstepsJson: String = "[]",
+    @ColumnInfo(name = "plan_match_locked", defaultValue = "0") val planMatchLocked: Boolean = false
 )
 
 @Serializable
@@ -132,3 +138,52 @@ data class HiddenTag(
     @PrimaryKey val tag: String,
     @ColumnInfo(name = "hidden_at") val hiddenAt: Long
 )
+
+@Serializable
+@Entity(tableName = "weekly_plans", indices = [
+    Index("source_key", "week_start", name = "idx_plan_source_week", unique = true),
+    Index("week_start", "week_end", name = "idx_plan_week_range")])
+data class WeeklyPlan(
+    @PrimaryKey val id: String = UUID.randomUUID().toString(),
+    @ColumnInfo(name = "source_key") val sourceKey: String,
+    @ColumnInfo(name = "source_label") val sourceLabel: String,
+    @ColumnInfo(name = "week_start") val weekStart: String,
+    @ColumnInfo(name = "week_end") val weekEnd: String,
+    @ColumnInfo(name = "week_theme", defaultValue = "''") val weekTheme: String = "",
+    @ColumnInfo(name = "weekly_context", defaultValue = "''") val weeklyContext: String = "",
+    @ColumnInfo(name = "total_budget_minutes") val totalBudgetMinutes: Int? = null,
+    @ColumnInfo(name = "raw_json", defaultValue = "''") val rawJson: String = "",
+    @ColumnInfo(name = "is_manual", defaultValue = "0") val isManual: Boolean = false,
+    @ColumnInfo(name = "created_at") val createdAt: Long,
+    @ColumnInfo(name = "updated_at") val updatedAt: Long = createdAt
+)
+
+@Serializable
+@Entity(tableName = "plan_items", indices = [
+    Index("plan_id", "code", name = "idx_plan_item_plan_code", unique = true),
+    Index("plan_id", "sort_order", name = "idx_plan_item_plan_order")])
+data class PlanItem(
+    @PrimaryKey val id: String = UUID.randomUUID().toString(),
+    @ColumnInfo(name = "plan_id") val planId: String,
+    val code: String,
+    @ColumnInfo(name = "group_name", defaultValue = "''") val groupName: String = "",
+    val title: String,
+    @ColumnInfo(defaultValue = "''") val tag: String = "",
+    @ColumnInfo(defaultValue = "'NORMAL'") val priority: PlanPriority = PlanPriority.NORMAL,
+    @ColumnInfo(name = "energy_level", defaultValue = "'MEDIUM'") val energyLevel: EnergyLevel = EnergyLevel.MEDIUM,
+    @ColumnInfo(name = "estimated_minutes", defaultValue = "60") val estimatedMinutes: Int = 60,
+    @ColumnInfo(name = "difficulty_anchor", defaultValue = "1.0") val difficultyAnchor: Double = 1.0,
+    @ColumnInfo(name = "difficulty_context", defaultValue = "''") val difficultyContext: String = "",
+    @ColumnInfo(name = "substeps_json", defaultValue = "'[]'") val substepsJson: String = "[]",
+    @ColumnInfo(name = "done_criteria", defaultValue = "''") val doneCriteria: String = "",
+    @ColumnInfo(name = "suggested_window", defaultValue = "''") val suggestedWindow: String = "",
+    @ColumnInfo(name = "external_status", defaultValue = "'PENDING'") val externalStatus: PlanItemStatus = PlanItemStatus.PENDING,
+    @ColumnInfo(name = "external_note", defaultValue = "''") val externalNote: String = "",
+    @ColumnInfo(name = "is_archived", defaultValue = "0") val isArchived: Boolean = false,
+    @ColumnInfo(name = "sort_order", defaultValue = "0") val sortOrder: Int = 0,
+    @ColumnInfo(name = "created_at") val createdAt: Long,
+    @ColumnInfo(name = "updated_at") val updatedAt: Long = createdAt
+) {
+    @get:androidx.room.Ignore
+    val substeps: List<String> get() = kotlinx.serialization.json.Json.decodeFromString(substepsJson)
+}

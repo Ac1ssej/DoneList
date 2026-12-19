@@ -13,3 +13,6 @@ import kotlinx.serialization.Serializable
 @Serializable enum class SummarySource { AI_ONLINE, AI_OFFLINE, USER_EDITED, EMPTY }
 @Serializable enum class ThemeMode { SYSTEM, LIGHT, DARK }
 @Serializable enum class AiMode { ONLINE_WITH_FALLBACK, OFFLINE_ONLY }
+@Serializable enum class PlanPriority { MUST, NORMAL, OPTIONAL }
+@Serializable enum class EnergyLevel { HIGH, MEDIUM, LOW }
+@Serializable enum class PlanItemStatus { PENDING, DONE }

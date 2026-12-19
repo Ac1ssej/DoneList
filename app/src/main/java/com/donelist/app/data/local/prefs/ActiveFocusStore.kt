@@ -41,7 +41,9 @@ data class ActiveFocus(
     val resetCount: Int,
     val startedAtWallMs: Long,
     val partialMs: Int = 0,
-    val breakAfterFocus: Boolean = false
+    val breakAfterFocus: Boolean = false,
+    val planItemId: String? = null,
+    val planMatchLocked: Boolean = false
 ) {
     enum class Phase { FOCUS, BREAK }
 
