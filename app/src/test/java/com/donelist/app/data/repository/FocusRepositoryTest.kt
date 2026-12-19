@@ -3,9 +3,10 @@ package com.donelist.app.data.repository
 import android.app.Application
 import androidx.datastore.preferences.core.*
 import androidx.room.Room
-import com.donelist.app.data.ai.OfflineAiEngine
+import com.donelist.app.data.ai.*
 import com.donelist.app.data.backup.*
 import com.donelist.app.data.local.DoneListDatabase
+import com.donelist.app.data.local.entity.FocusSession
 import com.donelist.app.data.local.prefs.*
 import com.donelist.app.data.local.prefs.ActiveFocus.Phase
 import com.donelist.app.domain.engine.*
@@ -13,6 +14,8 @@ import com.donelist.app.domain.model.*
 import java.io.File
 import java.time.*
 import kotlinx.coroutines.*
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.sync.withLock
 import org.junit.*
 import org.junit.Assert.*
 import org.junit.rules.TemporaryFolder
@@ -29,7 +32,22 @@ class FocusRepositoryTest {
     private lateinit var db: DoneListDatabase
     private lateinit var store: ActiveFocusStore
     private lateinit var focus: FocusRepository
-    private val gate = BackupImportCoordinator({ store.current() != null })
+    private lateinit var summaries: RealtimeSummaryCoordinator
+    private val gate = BackupImportCoordinator({ store.current() != null }, {
+        focus.cancelPending()
+        summaries.cancelPending()
+    })
+    private var settings = UserPreferences()
+    private data class Analysis(val input: FocusReflectionInput, val job: Job,
+                                val result: CompletableDeferred<FocusAnalysisResult> = CompletableDeferred())
+    private val requests = Channel<Analysis>(Channel.UNLIMITED)
+    private val ai = HybridAiRouter({ settings }, object : AiEngine by OfflineAiEngine {
+        override suspend fun analyzeFocusReflection(input: FocusReflectionInput): FocusAnalysisResult {
+            val call = Analysis(input, currentCoroutineContext().job)
+            requests.send(call)
+            return call.result.await()
+        }
+    })
     private val day = "2026-03-10"
     private val start = LocalDate.parse(day).atTime(23, 58).atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
     private var now = FocusTime(500_000, start, 9)
@@ -37,7 +55,7 @@ class FocusRepositoryTest {
     private val reminders = mutableListOf<Phase>()
     private var changes = 0
     private fun repository() = FocusRepository(db, store, gate.mutex,
-        RealtimeSummaryCoordinator(db, OfflineAiEngine, scope), { now },
+        summaries, ai, scope, { now },
         { timer, _ -> alarms += timer }, { reminders += it }, { changes++ })
 
     @Before fun setup() {
@@ -46,6 +64,7 @@ class FocusRepositoryTest {
         store = ActiveFocusStore(PreferenceDataStoreFactory.create(scope = scope) {
             File(folder.root, "timer.preferences_pb")
         })
+        summaries = RealtimeSummaryCoordinator(db, OfflineAiEngine, scope)
         focus = repository()
     }
 
@@ -246,5 +265,235 @@ class FocusRepositoryTest {
         assertEquals(3, changes)
         assertEquals(31260L, db.dailySummaries().all().single().focusTotalSeconds)
         assertEquals(2, db.dailySummaries().all().single().scoreRulesVersion)
+    }
+
+    private fun enableOnline() { settings = settings.copy(aiApiKey = "test") }
+    private suspend fun request() = withTimeout(5000) { requests.receive() }
+    private suspend fun session() = db.focusSessions().all().single()
+    private suspend fun records() = db.doneRecords().all()
+    private suspend fun manual(text: String = "") = focus.addManualSession(
+        LocalDate.parse(day), LocalTime.of(8, 0), LocalTime.of(8, 25), "研究", text)
+
+    private suspend fun Analysis.finish(vararg titles: String) {
+        result.complete(FocusAnalysisResult(1.32, "终评", titles.map {
+            ExtractedTaskItem(it, "细节", 1.6, MilestoneLevel.KEY_NODE, "成果")
+        }))
+        withTimeout(5000) { job.join() }
+    }
+
+    private fun backup(): BackupRepository {
+        val prefs = UserPreferencesStore(PreferenceDataStoreFactory.create(scope = scope) {
+            File(folder.root, "backup.preferences_pb")
+        })
+        return BackupRepository(db, prefs, folder.root, scope, gate, "2.0.0")
+    }
+
+    @Test fun offlineCommitIsImmediateAndClearRestoresFlowEfficiency() = runBlocking {
+        val id = manual().id
+        focus.rate(id, FlowState.DISTRACTED)
+        assertTrue(focus.saveReflection(id, "跑通实验。推导公式"))
+        val row = session()
+        assertEquals(ExtractionStatus.DONE, row.extractionStatus)
+        assertEquals(2L, row.revision)
+        assertEquals(row.aiIntensity, row.efficiencyFactor, 0.0)
+        assertTrue(row.aiIntensity > 1.0)
+        assertEquals(setOf("跑通实验", "推导公式"), records().map { it.title }.toSet())
+        for (task in records()) {
+            assertTrue(task.isAiExtracted && !task.userEdited)
+            assertEquals(id, task.sourceFocusId)
+            assertEquals(row.endedAt, task.completedAt)
+            assertEquals(day, task.dateKey)
+            assertEquals("研究", task.tag)
+            assertEquals(RecordMode.MILESTONE, task.recordMode)
+            assertNull(task.quantity)
+            assertEquals(DifficultySource.AI_OFFLINE, task.difficultySource)
+            assertEquals(ActionScoreEngine.taskScore(task), task.taskRawScore, 0.0)
+        }
+        val stats = db.dailySummaries().all().single()
+        assertEquals(2, stats.doneCount)
+        assertEquals(2, stats.scoreRulesVersion)
+        assertEquals(ActionScoreEngine.calculate(records(), listOf(row)).actionScore, stats.actionScore)
+        assertTrue(requests.tryReceive().isFailure)
+        assertTrue(focus.saveReflection(id, "  "))
+        assertEquals(ExtractionStatus.NONE, session().extractionStatus)
+        assertEquals(1.0, session().aiIntensity, 0.0)
+        assertEquals("", session().aiIntensityReason)
+        assertEquals(0.85, session().efficiencyFactor, 0.0)
+        assertTrue(records().isEmpty())
+        assertEquals(0, db.dailySummaries().all().single().doneCount)
+    }
+
+    @Test fun manualReflectionCommitsAndRefreshesBeforeOnlineThenDiscardsSupersededResults() = runBlocking {
+        enableOnline()
+        val saved = manual("推导公式")
+        val old = request()
+        assertEquals(FocusSource.MANUAL, old.input.source)
+        assertEquals("08:00-08:25", old.input.timeRange)
+        assertEquals(ExtractionStatus.PENDING, saved.extractionStatus)
+        assertEquals(saved, session())
+        assertEquals("推导公式", records().single().title)
+        assertEquals(1, changes)
+        assertTrue(summaries.refreshing(day).value)
+        withTimeout(5000) { assertTrue(focus.saveReflection(saved.id, "复现实验")) }
+        val latest = request()
+        latest.finish("在线成果")
+        val final = session()
+        assertEquals(ExtractionStatus.DONE, final.extractionStatus)
+        assertEquals(1.32, final.efficiencyFactor, 0.0)
+        assertEquals(3, changes)
+        assertEquals("在线成果", records().single().title)
+        assertEquals(DifficultySource.AI_ONLINE, records().single().difficultySource)
+        assertEquals(1.32, db.dailySummaries().all().single().focusEfficiency, 1e-10)
+        old.finish("过期成果")
+        assertEquals(final, session())
+        assertEquals("在线成果", records().single().title)
+        assertEquals(3, changes)
+    }
+
+    @Test fun lateSuccessAndFailureCannotResurrectDeletedOrClearedAnalysis() = runBlocking {
+        enableOnline()
+        val id = manual("推导公式").id
+        val old = request()
+        focus.saveReflection(id, "")
+        old.finish("已清空")
+        assertEquals(ExtractionStatus.NONE, session().extractionStatus)
+        assertTrue(records().isEmpty())
+        focus.saveReflection(id, "复习数学")
+        val obsolete = request()
+        focus.saveReflection(id, "调试代码")
+        val last = request()
+        obsolete.result.completeExceptionally(java.io.IOException())
+        withTimeout(5000) { obsolete.job.join() }
+        assertEquals(ExtractionStatus.PENDING, session().extractionStatus)
+        focus.delete(id)
+        last.finish("不能复活")
+        assertTrue(db.focusSessions().all().isEmpty())
+        assertTrue(records().isEmpty())
+        assertEquals(0, db.dailySummaries().all().single().actionScore)
+        assertFalse(focus.saveReflection(id, "不存在"))
+    }
+
+    @Test fun failureKeepsOfflineRowsAndRetryDoesNotRepeatTheOfflinePass() = runBlocking {
+        enableOnline()
+        val row = manual("跑通模型")
+        val call = request()
+        val before = records()
+        call.result.completeExceptionally(java.io.IOException("offline"))
+        withTimeout(5000) { call.job.join() }
+        assertEquals(ExtractionStatus.FAILED, session().extractionStatus)
+        assertEquals(row.aiIntensity, session().aiIntensity, 0.0)
+        assertEquals(before, records())
+        assertTrue(focus.retryAnalysis(row.id))
+        val retry = request()
+        assertEquals(ExtractionStatus.PENDING, session().extractionStatus)
+        assertFalse(focus.retryAnalysis(row.id))
+        assertEquals(before, records())
+        retry.finish("终评成果")
+        assertEquals(ExtractionStatus.DONE, session().extractionStatus)
+        assertEquals("终评成果", records().single().title)
+        assertFalse(focus.retryAnalysis(row.id))
+    }
+
+    @Test fun manualLockInvalidatesPendingRevisionAndSurvivesLaterAnalysisAndClear() = runBlocking {
+        enableOnline()
+        val row = manual("复习数学")
+        val call = request()
+        assertTrue(focus.updateIntensity(row.id, 0.72))
+        val locked = session()
+        assertTrue(locked.intensityLocked)
+        assertEquals(row.revision + 1, locked.revision)
+        assertEquals(ExtractionStatus.DONE, locked.extractionStatus)
+        assertEquals(0.72, db.dailySummaries().all().single().focusEfficiency, 1e-10)
+        call.finish("失效")
+        assertEquals(locked, session())
+        focus.saveReflection(row.id, "推导公式")
+        request().finish("新成果")
+        assertEquals("新成果", records().single().title)
+        assertEquals(0.72, session().aiIntensity, 0.0)
+        focus.saveReflection(row.id, "")
+        assertTrue(records().isEmpty())
+        assertEquals(0.72, session().efficiencyFactor, 0.0)
+        assertTrue(runCatching { focus.updateIntensity(row.id, 1.36) }.isFailure)
+    }
+
+    @Test fun editedChildrenSurviveBothPassesAndDetachOnFocusDeletion() = runBlocking {
+        enableOnline()
+        val id = manual("实现接口").id
+        val online = request()
+        val done = DoneRepository(db, ai, summaries, scope, gate.mutex)
+        val original = records().single()
+        assertTrue(done.edit(original.copy(title = "  API   Test ", sourceFocusId = null,
+            isAiExtracted = false, userEdited = false), 1.4))
+        val protected = records().single()
+        assertEquals(id, protected.sourceFocusId)
+        assertTrue(protected.userEdited && protected.isAiExtracted)
+        online.finish("api test", "新成果", " 新成果 ")
+        assertEquals(2, records().size)
+        assertTrue(protected in records())
+        focus.saveReflection(id, "api test；修正错误")
+        assertEquals(setOf(protected.title, "修正错误"), records().map { it.title }.toSet())
+        request().finish("API Test", "修订")
+        assertTrue(protected in records())
+        focus.saveReflection(id, "")
+        assertEquals(listOf(protected), records())
+        focus.saveReflection(id, "同步成果")
+        val pending = request()
+        focus.delete(id)
+        pending.finish("晚到")
+        val independent = records().single()
+        assertEquals(protected.id, independent.id)
+        assertEquals(protected.title, independent.title)
+        assertTrue(independent.userEdited && !independent.isAiExtracted)
+        assertNull(independent.sourceFocusId)
+        assertEquals(independent.taskRawScore, db.dailySummaries().all().single().taskRawTotal, 1e-10)
+        assertEquals(independent, BackupValidator.parse(backup().exportJson()).data.doneRecords.single())
+    }
+
+    @Test fun startupAndRestoreSettlePendingWithoutChangingUserData() = runBlocking {
+        val row = manual("推导公式").copy(extractionStatus = ExtractionStatus.PENDING)
+        db.focusSessions().save(listOf(row))
+        val backup = backup()
+        val text = backup.exportJson()
+        val offline = records()
+        focus = repository()
+        gate.mutex.withLock { assertEquals(row.copy(extractionStatus = ExtractionStatus.DONE), session()) }
+        for (mode in ImportMode.entries) {
+            db.focusSessions().clear()
+            db.doneRecords().clear()
+            backup.importJson(text, mode)
+            assertEquals(row.copy(extractionStatus = ExtractionStatus.DONE), session())
+            assertEquals(offline, records())
+        }
+    }
+
+    @Test fun importingSameIdAndRevisionCancelsAndJoinsWithoutCrossImportWrites() = runBlocking {
+        enableOnline()
+        val row = manual("离线成果")
+        val pending = request()
+        val backup = backup()
+        val text = withTimeout(5000) { backup.exportJson() }
+        val offline = records()
+        withTimeout(5000) { backup.importJson(text, ImportMode.REPLACE_ALL) }
+        assertTrue(pending.job.isCancelled && pending.job.isCompleted)
+        pending.finish("不应写入")
+        assertEquals(row.copy(extractionStatus = ExtractionStatus.DONE), session())
+        assertEquals(offline, records())
+        assertFalse(summaries.refreshing(day).value)
+    }
+
+    @Test fun failedOnlineWriteRollsBackReplacementAndMarksOnlyThisRevisionFailed() = runBlocking {
+        enableOnline()
+        val row = manual("跑通实验")
+        val offline = records()
+        val stats = db.dailySummaries().all().single()
+        db.openHelper.writableDatabase.execSQL("""
+            CREATE TRIGGER reject_online BEFORE INSERT ON done_records WHEN NEW.difficulty_source = 'AI_ONLINE'
+            BEGIN SELECT RAISE(ABORT, 'test rollback'); END
+        """)
+        request().finish("替换结果")
+        assertEquals(ExtractionStatus.FAILED, session().extractionStatus)
+        assertEquals(row.aiIntensity, session().aiIntensity, 0.0)
+        assertEquals(offline, records())
+        assertEquals(stats, db.dailySummaries().all().single())
     }
 }

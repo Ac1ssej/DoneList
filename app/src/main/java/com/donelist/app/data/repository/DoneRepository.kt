@@ -145,11 +145,14 @@ class DoneRepository(
                 else -> OfflineAiEngine.evaluateTask(record.input())
             }
             val row = record.copy(
+                sourceFocusId = old?.sourceFocusId,
+                isAiExtracted = old?.isAiExtracted ?: false,
+                userEdited = editing,
                 revision = (old?.revision ?: 0L) + 1,
                 completedAt = old?.completedAt ?: record.completedAt,
                 difficultyLocked = initial.source != DifficultySource.AI_OFFLINE,
                 difficultySource = initial.source, difficultyScore = initial.difficulty,
-                difficultyReason = initial.reason, updatedAt = System.currentTimeMillis()
+                difficultyReason = initial.reason, updatedAt = maxOf(System.currentTimeMillis(), (old?.updatedAt ?: 0) + 1)
             )
             val scored = row.copy(taskRawScore = ActionScoreEngine.taskScore(row))
             db.doneRecords().save(listOf(scored))

@@ -15,8 +15,9 @@ class AiEngineTest {
     private val config = UserPreferences(aiApiKey = "local-test", aiBaseUrl = "https://example.invalid/v1/")
     private val input = TaskInput("复现实验", "独立完成论文复现", "统一数据划分", RecordMode.MILESTONE,
         null, "", MilestoneLevel.EXPLORE)
-    private val context = SummaryContext("2026-01-01", listOf(ScoredTask(input, 1.2, 10.8)),
-        listOf(FocusInput(FocusMode.COUNTDOWN, "学习", 1801, FlowState.STEADY, 1.0)), 45, 1.05, 25.0, 4)
+    private val context = SummaryContext("2026-01-01", listOf(ScoredTask(input, 1.2, 10.8, "08:30", "研究", null)),
+        listOf(FocusInput(FocusMode.COUNTDOWN, "学习", 1801, FlowState.STEADY, 1.0,
+            1, "08:00-08:30", "完成实验", 1.0, FocusSource.TIMER)), 45, 1.05, 25.0, 4)
 
     private fun client(reply: (Interceptor.Chain) -> Pair<Int, String>): DeepSeekAiClient {
         val http = OkHttpClient.Builder().addInterceptor { chain ->
@@ -143,5 +144,87 @@ class AiEngineTest {
         } finally {
             release.countDown()
         }
+    }
+
+    private val reflection = FocusReflectionInput("科研", 1800, 1, 0, FocusSource.TIMER,
+        "跑通实验", "08:00-08:30")
+
+    @Test fun reflectionRequestValidatesNumbersClampsAndKeepsFirstThreeValidTasks() = runBlocking {
+        val long = "研🧪".repeat(30)
+        fun item(title: String, score: String, level: String = "KEY_NODE") =
+            """{"title":"$title","detailNote":"细节","difficulty":$score,"milestoneLevel":"$level","reason":"$long"}"""
+        val rows = listOf(item(" ", "1"), item(long, "9"), item("阶段无效", "1", "X"),
+            item("错误类型", "\"1.2\""), item("整理笔记", "-1"), item("推导", "1.2"), item("第四条", "1"))
+        val answer = """{"intensity":8,"intensityReason":"$long","extractedTasks":[${rows.joinToString()}]}"""
+        var timeout = 0
+        val buffer = Buffer()
+        val remote = client {
+            timeout = it.readTimeoutMillis()
+            it.request().body!!.writeTo(buffer)
+            200 to wrapped(answer)
+        }
+        val result = remote.analyzeFocusReflection(reflection)
+        val body = Json.parseToJsonElement(buffer.readUtf8()).jsonObject
+        assertEquals(15000, timeout)
+        assertEquals("deepseek-flash", body.getValue("model").jsonPrimitive.content)
+        assertEquals(420, body.getValue("max_tokens").jsonPrimitive.int)
+        assertEquals("json_object", body.getValue("response_format").jsonObject.getValue("type").jsonPrimitive.content)
+        val user = body.getValue("messages").jsonArray.last().jsonObject.getValue("content").jsonPrimitive.content
+        assertEquals(reflection, Json.decodeFromString<FocusReflectionInput>(user))
+        assertEquals(1.35, result.intensity, 0.0)
+        assertEquals("研🧪".repeat(20), result.intensityReason)
+        assertEquals(listOf("研🧪".repeat(15), "整理笔记", "推导"), result.extractedTasks.map { it.title })
+        assertEquals(listOf(2.0, 0.6, 1.2), result.extractedTasks.map { it.difficulty })
+        assertTrue(result.extractedTasks.all { it.reason == "研🧪".repeat(20) && it.detailNote == "细节" })
+    }
+
+    @Test fun malformedAnalysisFallsBackOnlyThroughRouterAndCancellationPropagates() = runBlocking {
+        val valid = """{"intensity":0,"intensityReason":"一般","extractedTasks":[]}"""
+        val remote = client { 200 to wrapped("not json") }
+        assertEquals(0.65, remote.parseAnalysis(valid).intensity, 0.0)
+        val invalid = listOf("{}", "{", valid.replace("[]", "{}"), valid.replace("[]", "[{}]"),
+            valid.replace("一般", "  "), valid.replace("\"一般\"", "2")) +
+            listOf("NaN", "1e999", "01", "\"1\"", "false", "null").map { valid.replace(":0", ":$it") }
+        for (text in invalid) assertTrue(text, runCatching { remote.parseAnalysis(text) }.isFailure)
+        val router = HybridAiRouter({ config }, remote)
+        assertEquals(OfflineAiEngine.analyzeFocusReflection(reflection), router.analyzeFocusReflection(reflection))
+        assertTrue(runCatching { router.analyzeOnline(reflection) }.isFailure)
+        val cancelled = object : AiEngine by OfflineAiEngine {
+            override suspend fun analyzeFocusReflection(input: FocusReflectionInput): FocusAnalysisResult =
+                throw CancellationException()
+        }
+        val result = runCatching { HybridAiRouter({ config }, cancelled).analyzeFocusReflection(reflection) }
+        assertTrue(result.exceptionOrNull() is CancellationException)
+    }
+
+    @Test fun cancellingReflectionCancelsOkHttpCall() = runBlocking {
+        val started = CompletableDeferred<Call>()
+        val release = java.util.concurrent.CountDownLatch(1)
+        val remote = client {
+            started.complete(it.call())
+            release.await(5, java.util.concurrent.TimeUnit.SECONDS)
+            200 to wrapped("{}")
+        }
+        val job = async { HybridAiRouter({ config }, remote).analyzeFocusReflection(reflection) }
+        try {
+            val call = withTimeout(5000) { started.await() }
+            job.cancelAndJoin()
+            assertTrue(job.isCancelled && call.isCanceled())
+        } finally {
+            release.countDown()
+        }
+    }
+
+    @Test fun offlineReflectionUsesFlowAndExtractsActionsInsteadOfFeelings() = runBlocking {
+        suspend fun analyze(text: String) = OfflineAiEngine.analyzeFocusReflection(reflection.copy(reflection = text))
+        val high = analyze("很开心！跑通了模型。然后推导公式；完成了实验记录\n顺手整理笔记")
+        val low = analyze("走神，刷手机，分心，卡壳很久，断断续续。")
+        assertTrue(high.intensity in 1.01..1.25 && low.intensity in 0.75..0.99)
+        assertEquals(listOf("跑通了模型", "推导公式", "实验记录"), high.extractedTasks.map { it.title })
+        assertTrue(high.extractedTasks.first().difficulty > 1)
+        assertEquals(MilestoneLevel.KEY_NODE, high.extractedTasks.first().milestoneLevel)
+        assertTrue(analyze("好").extractedTasks.single().title.contains("科研"))
+        assertTrue(analyze("投入").intensityReason.length in 1..40)
+        assertTrue(analyze("  ").extractedTasks.isEmpty())
     }
 }

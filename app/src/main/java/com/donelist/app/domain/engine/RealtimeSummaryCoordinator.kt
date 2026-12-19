@@ -16,9 +16,11 @@ import kotlinx.coroutines.flow.StateFlow
 class RealtimeSummaryCoordinator(
     private val db: DoneListDatabase,
     private val ai: AiEngine,
-    private val scope: CoroutineScope,
+    scope: CoroutineScope,
     private val onDataChanged: () -> Unit = {}
 ) {
+    private val requests = CoroutineScope(scope.coroutineContext + SupervisorJob(scope.coroutineContext.job))
+
     private class DateJobState {
         val requestSeq = AtomicLong()
         val refreshing = MutableStateFlow(false)
@@ -37,7 +39,7 @@ class RealtimeSummaryCoordinator(
             val seq = state.requestSeq.incrementAndGet()
             state.job?.cancel()
             state.refreshing.value = true
-            val job = scope.launch {
+            val job = requests.launch {
                 if (!immediate) delay(2_000)
                 refresh(day, state, seq, immediate)
             }
@@ -52,23 +54,32 @@ class RealtimeSummaryCoordinator(
     }
 
     suspend fun cancelPending() {
-        states.values.mapNotNull { state ->
+        states.values.forEach { state ->
             synchronized(state) {
                 state.requestSeq.incrementAndGet()
                 state.refreshing.value = false
                 state.suggestion = null
-                state.job?.also { it.cancel() }
             }
-        }.joinAll()
+        }
+        // Also await superseded requests still unwinding cancellation.
+        val jobs = requests.coroutineContext.job.children.toList()
+        jobs.forEach { it.cancel() }
+        jobs.joinAll()
     }
 
     private suspend fun context(day: String): SummaryContext {
         val week = db.dailySummaries().range(LocalDate.parse(day).minusDays(6).toString(), day)
         val today = week.find { it.dateKey == day }
+        val sessions = db.focusSessions().forDay(day)
+        val orders = sessions.mapIndexed { index, row -> row.id to index + 1 }.toMap()
         return SummaryContext(
-            day, db.doneRecords().forDay(day).map { ScoredTask(it.input(), it.difficultyScore, it.taskRawScore) },
-            db.focusSessions().forDay(day).map {
-                FocusInput(it.mode, it.tag, it.actualSeconds, it.flowState, it.efficiencyFactor)
+            day, db.doneRecords().forDay(day).map {
+                ScoredTask(it.input(), it.difficultyScore, it.taskRawScore, localTime(it.completedAt),
+                    it.tag, it.sourceFocusId?.let(orders::get))
+            },
+            sessions.mapIndexed { index, row ->
+                FocusInput(row.mode, row.tag, row.actualSeconds, row.flowState, row.efficiencyFactor,
+                    index + 1, row.timeRange(), row.reflection, row.aiIntensity, row.source)
             },
             today?.actionScore ?: 0, today?.focusEfficiency ?: 1.0, week.sumOf { it.actionScore } / 7.0,
             week.count { StreakEngine.isActive(it.doneCount, it.focusTotalSeconds) }

@@ -1,6 +1,7 @@
 package com.donelist.app.data.backup
 
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import android.app.Application
 import androidx.room.Room
 import com.donelist.app.data.ai.HybridAiRouter
 import com.donelist.app.data.repository.DoneRepository
@@ -27,7 +28,7 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34])
+@Config(sdk = [34], application = Application::class)
 class BackupRepositoryTest {
     @get:Rule val folder = TemporaryFolder()
     private lateinit var db: DoneListDatabase
@@ -498,7 +499,8 @@ class BackupRepositoryTest {
         val bad = listOf(
             json(sample).replace("\"sourceFocusId\":null,", ""),
             json(sample).replace("\"hiddenTags\":[]", "\"extra\":[]"),
-            focus(good.copy(actualSeconds = 28801)), focus(good.copy(aiIntensity = 0.649)),
+            focus(good.copy(actualSeconds = 28801, source = FocusSource.MANUAL, mode = FocusMode.COUNTDOWN,
+                plannedSeconds = 28801)), focus(good.copy(aiIntensity = 0.649)),
             focus(good.copy(efficiencyFactor = 1.351)), focus(good.copy(revision = 0)),
             focus(good.copy(aiIntensityReason = good.aiIntensityReason + "!")),
             json(sample.copy(dailySummaries = listOf(locked.copy(focusEfficiency = 0.69)))),
@@ -526,5 +528,22 @@ class BackupRepositoryTest {
         """)
         repo.importJson(json(incoming), MERGE_BY_UUID)
         assertEquals(first, exported())
+    }
+
+    @Test fun nineHourStopwatchSurvivesExportEmergencySnapshotAndRestore() = runBlocking {
+        val long = session.copy(actualSeconds = 32400, endedAt = 32400000, updatedAt = 32400000)
+        db.focusSessions().save(listOf(long))
+        val text = repo.exportJson()
+        assertEquals(long, BackupValidator.parse(text).data.focusSessions.single())
+        repo.importJson(json(empty), REPLACE_ALL)
+        assertEquals(long, BackupValidator.parse(repo.snapshots().single().readText()).data.focusSessions.single())
+        repo.importJson(text, REPLACE_ALL)
+        assertEquals(long, db.focusSessions().all().single())
+        assertEquals(32400L, db.dailySummaries().all().single().focusTotalSeconds)
+        val manual = long.copy(source = FocusSource.MANUAL, mode = FocusMode.COUNTDOWN, plannedSeconds = 32400)
+        assertThrows(IllegalArgumentException::class.java) {
+            BackupValidator.parse(json(empty.copy(focusSessions = listOf(manual))))
+        }
+        Unit
     }
 }

@@ -48,6 +48,19 @@ interface DoneRecordDao {
     @Query("SELECT * FROM done_records WHERE id = :id")
     suspend fun find(id: String): DoneRecord?
 
+    @Query("DELETE FROM done_records WHERE source_focus_id = :id AND is_ai_extracted = 1 AND user_edited = 0")
+    suspend fun deleteUneditedExtractions(id: String)
+
+    @Query("SELECT title FROM done_records WHERE source_focus_id = :id AND user_edited = 1")
+    suspend fun editedTitles(id: String): List<String>
+
+    @Query("""
+        UPDATE done_records SET source_focus_id = NULL, is_ai_extracted = 0,
+            revision = revision + 1, updated_at = max(updated_at + 1, :now)
+        WHERE source_focus_id = :id
+    """)
+    suspend fun detachRemaining(id: String, now: Long)
+
     @Query("DELETE FROM done_records WHERE id = :id")
     suspend fun delete(id: String)
 
@@ -79,6 +92,15 @@ interface FocusSessionDao {
 
     @Query("UPDATE focus_sessions SET flow_state = :state, efficiency_factor = :eff, updated_at = :now WHERE id = :id")
     suspend fun rate(id: String, state: FlowState, eff: Double, now: Long)
+
+    @Query("UPDATE focus_sessions SET extraction_status = 'DONE' WHERE extraction_status = 'PENDING'")
+    suspend fun settlePending()
+
+    @Query("""
+        UPDATE focus_sessions SET extraction_status = 'FAILED', updated_at = max(updated_at + 1, :now)
+        WHERE id = :id AND revision = :revision AND extraction_status = 'PENDING'
+    """)
+    suspend fun failAnalysis(id: String, revision: Long, now: Long): Int
 
     @Query("DELETE FROM focus_sessions WHERE id = :id")
     suspend fun delete(id: String)

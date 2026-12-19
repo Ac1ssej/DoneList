@@ -26,6 +26,11 @@ class HybridAiRouter(
         return offline.block()
     }
 
+    override suspend fun analyzeFocusReflection(input: FocusReflectionInput) = route { analyzeFocusReflection(input) }
+
+    // A failed final pass must preserve the already committed offline analysis.
+    internal suspend fun analyzeOnline(input: FocusReflectionInput) = online.analyzeFocusReflection(input)
+
     override suspend fun evaluateTask(input: TaskInput) = route { evaluateTask(input) }
     override suspend fun generateDailySummary(context: SummaryContext) = route { generateDailySummary(context) }
     override suspend fun testConnection() = online.testConnection()

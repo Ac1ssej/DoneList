@@ -112,6 +112,7 @@ class BackupRepository(
         }
         doneRecords().save(newRecords)
         focusSessions().save(newFocus)
+        focusSessions().settlePending()
 
         val nodes = local?.unlockedLandmarks.orEmpty().associateBy { it.nodeId }.toMutableMap()
         for (row in data.unlockedLandmarks) {

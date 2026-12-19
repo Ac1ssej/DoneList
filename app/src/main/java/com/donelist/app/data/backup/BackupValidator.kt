@@ -5,6 +5,7 @@ import com.donelist.app.data.local.entity.DoneRecord
 import com.donelist.app.data.local.entity.FocusSession
 import com.donelist.app.domain.engine.GrowthMapEngine
 import com.donelist.app.domain.model.FocusMode
+import com.donelist.app.domain.model.FocusSource
 import com.donelist.app.domain.model.RecordMode
 import java.time.LocalDate
 import java.time.format.DateTimeParseException
@@ -129,7 +130,8 @@ object BackupValidator {
             require(mode != FocusMode.POMODORO && revision > 0)
             require(aiIntensity in C.EFFICIENCY_MIN..C.EFFICIENCY_MAX)
             require(aiIntensityReason.codePointCount(0, aiIntensityReason.length) <= 40)
-            require(actualSeconds in C.MIN_VALID_FOCUS_SECONDS..28800 && pauseCount >= 0 && resetCount >= 0)
+            require(actualSeconds >= C.MIN_VALID_FOCUS_SECONDS && pauseCount >= 0 && resetCount >= 0)
+            if (source == FocusSource.MANUAL) require(actualSeconds <= 28800)
             if (mode == FocusMode.STOPWATCH) require(plannedSeconds == 0)
             else require(plannedSeconds >= actualSeconds)
             require(efficiencyFactor in C.EFFICIENCY_MIN..C.EFFICIENCY_MAX)

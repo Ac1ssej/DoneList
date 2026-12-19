@@ -35,7 +35,7 @@ class AppContainer(private val context: Context) {
     )
     val done = DoneRepository(database, ai, summaries, scope, imports.mutex, ::onDataChanged)
 
-    val focus = FocusRepository(database, activeFocus, imports.mutex, summaries,
+    val focus = FocusRepository(database, activeFocus, imports.mutex, summaries, ai, scope,
         { FocusTime.now(context) }, context::updateTimer, { context.remind(it, preferences.current()) }, ::onDataChanged)
 
     fun recoverTimer(visible: Boolean = false) = scope.launch { focus.recover(visible) }
@@ -62,6 +62,7 @@ class AppContainer(private val context: Context) {
 
     private suspend fun cancelPendingTasks() {
         done.cancelPending()
+        focus.cancelPending()
         summaries.cancelPending()
     }
 

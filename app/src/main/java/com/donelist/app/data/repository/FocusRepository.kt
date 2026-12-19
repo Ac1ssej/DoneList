@@ -1,7 +1,9 @@
 package com.donelist.app.data.repository
 
 import androidx.room.withTransaction
+import com.donelist.app.data.ai.*
 import com.donelist.app.data.local.DoneListDatabase
+import com.donelist.app.data.local.entity.DoneRecord
 import com.donelist.app.data.local.entity.FocusSession
 import com.donelist.app.data.local.prefs.*
 import com.donelist.app.data.local.prefs.ActiveFocus.Phase
@@ -12,25 +14,36 @@ import java.time.LocalDate
 import java.time.LocalTime
 import java.time.ZoneId
 import java.util.UUID
-import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.withContext
+
+internal fun normalizeTitle(s: String) = s.trim().lowercase().replace(Regex("\\s+"), " ")
 
 class FocusRepository(
     private val db: DoneListDatabase,
     private val store: ActiveFocusStore,
     private val mutex: Mutex,
     private val summaries: RealtimeSummaryCoordinator,
+    private val ai: HybridAiRouter,
+    scope: CoroutineScope,
     private val clock: () -> FocusTime,
     private val onTimer: (ActiveFocus?, Boolean) -> Unit,
     private val onReminder: suspend (Phase) -> Unit,
     private val onDataChanged: () -> Unit
 ) {
+    private val analyses = CoroutineScope(scope.coroutineContext + SupervisorJob(scope.coroutineContext.job))
     val active = store.data
     val rating = MutableStateFlow<FocusSession?>(null)
     val offerBreak = MutableStateFlow(false)
+
+    init {
+        // Acquire the import gate before any new analysis can start on this process.
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            mutex.withLock { db.focusSessions().settlePending() }
+        }
+    }
 
     suspend fun start(
         mode: FocusMode, minutes: Int, tag: String, phase: Phase = Phase.FOCUS,
@@ -127,12 +140,129 @@ class FocusRepository(
             tag = tag.trim(), plannedSeconds = seconds, actualSeconds = seconds,
             startedAt = start, endedAt = end, updatedAt = now, source = FocusSource.MANUAL,
             reflection = reflection)
-        db.withTransaction {
-            db.focusSessions().save(listOf(row))
-            db.recalculate(row.dateKey)
+        val online = reflection.isNotBlank() && ai.onlineEnabled()
+        val saved = db.withTransaction { initialAnalysis(row, online) }
+        publish(saved)
+        saved
+    }
+
+    suspend fun saveReflection(sessionId: String, reflection: String): Boolean = mutex.withLock {
+        val online = reflection.isNotBlank() && ai.onlineEnabled()
+        val saved = db.withTransaction {
+            val old = db.focusSessions().find(sessionId) ?: return@withTransaction null
+            initialAnalysis(old.copy(reflection = reflection, revision = old.revision + 1,
+                updatedAt = nextUpdate(old)), online)
+        } ?: return@withLock false
+        publish(saved)
+        true
+    }
+
+    private fun nextUpdate(row: FocusSession) = maxOf(clock().wall, row.updatedAt + 1)
+
+    private suspend fun initialAnalysis(row: FocusSession, online: Boolean): FocusSession {
+        val status = when {
+            row.reflection.isBlank() -> ExtractionStatus.NONE
+            online -> ExtractionStatus.PENDING
+            else -> ExtractionStatus.DONE
         }
-        changed(row.dateKey)
-        row
+        val result = if (status == ExtractionStatus.NONE) null
+            else OfflineAiEngine.analyzeFocusReflection(row.analysisInput())
+        return applyAnalysis(row.copy(extractionStatus = status), result, DifficultySource.AI_OFFLINE)
+    }
+
+    // Both passes read protected titles inside the same transaction that replaces machine output.
+    private suspend fun applyAnalysis(
+        row: FocusSession, result: FocusAnalysisResult?, source: DifficultySource
+    ): FocusSession {
+        val session = if (row.intensityLocked) row else row.copy(
+            aiIntensity = result?.intensity ?: 1.0, aiIntensityReason = result?.intensityReason.orEmpty())
+        val records = db.doneRecords()
+        records.deleteUneditedExtractions(session.id)
+        if (result != null) {
+            val titles = records.editedTitles(session.id).mapTo(mutableSetOf(), ::normalizeTitle)
+            val tasks = result.extractedTasks.mapNotNull { item ->
+                if (!titles.add(normalizeTitle(item.title))) return@mapNotNull null
+                val task = DoneRecord(dateKey = session.dateKey, title = item.title, detailNote = item.detailNote,
+                    recordMode = RecordMode.MILESTONE, milestoneLevel = item.milestoneLevel,
+                    difficultyScore = item.difficulty, difficultySource = source, difficultyReason = item.reason,
+                    completedAt = session.endedAt, updatedAt = session.updatedAt, tag = session.tag,
+                    sourceFocusId = session.id, isAiExtracted = true, userEdited = false)
+                task.copy(taskRawScore = ActionScoreEngine.taskScore(task))
+            }
+            records.save(tasks)
+        }
+        return saveScored(session)
+    }
+
+    private suspend fun saveScored(row: FocusSession): FocusSession {
+        val scored = row.copy(efficiencyFactor = ActionScoreEngine.efficiency(row))
+        db.focusSessions().save(listOf(scored))
+        db.recalculate(scored.dateKey)
+        return scored
+    }
+
+    private fun publish(saved: FocusSession) {
+        changed(saved.dateKey)
+        if (saved.extractionStatus != ExtractionStatus.PENDING) return
+        analyses.launch {
+            try {
+                val result = ai.analyzeOnline(saved.analysisInput())
+                ensureActive()
+                // Waiting for the gate is cancellable: an import can cancel and join us while holding it.
+                mutex.withLock {
+                    val updated = db.withTransaction {
+                        val current = db.focusSessions().find(saved.id) ?: return@withTransaction false
+                        if (current.revision != saved.revision || current.extractionStatus != ExtractionStatus.PENDING)
+                            return@withTransaction false
+                        val row = current.copy(updatedAt = nextUpdate(current), extractionStatus = ExtractionStatus.DONE)
+                        applyAnalysis(row, result, DifficultySource.AI_ONLINE)
+                        true
+                    }
+                    if (updated) changed(saved.dateKey)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                ensureActive()
+                mutex.withLock {
+                    if (db.focusSessions().failAnalysis(saved.id, saved.revision, clock().wall) == 1) onDataChanged()
+                }
+            }
+        }
+    }
+
+    suspend fun retryAnalysis(sessionId: String): Boolean = mutex.withLock {
+        if (!ai.onlineEnabled()) return@withLock false
+        val saved = db.withTransaction {
+            val old = db.focusSessions().find(sessionId) ?: return@withTransaction null
+            if (old.extractionStatus != ExtractionStatus.FAILED || old.reflection.isBlank()) return@withTransaction null
+            val row = old.copy(revision = old.revision + 1, extractionStatus = ExtractionStatus.PENDING,
+                updatedAt = nextUpdate(old))
+            db.focusSessions().save(listOf(row))
+            row
+        } ?: return@withLock false
+        publish(saved)
+        true
+    }
+
+    suspend fun updateIntensity(sessionId: String, intensity: Double): Boolean = mutex.withLock {
+        require(intensity in ActionScoreConfig.EFFICIENCY_MIN..ActionScoreConfig.EFFICIENCY_MAX)
+        val saved = db.withTransaction {
+            val old = db.focusSessions().find(sessionId) ?: return@withTransaction null
+            val status = if (old.extractionStatus == ExtractionStatus.PENDING) ExtractionStatus.DONE else old.extractionStatus
+            saveScored(old.copy(aiIntensity = intensity, aiIntensityReason = "手动调整", intensityLocked = true,
+                revision = old.revision + 1, extractionStatus = status, updatedAt = nextUpdate(old)))
+        } ?: return@withLock false
+        changed(saved.dateKey)
+        true
+    }
+
+    suspend fun cancelPending() {
+        val jobs = analyses.coroutineContext.job.children.toList()
+        jobs.forEach { it.cancel() }
+        jobs.joinAll()
+        // An invalid import can abort after cancellation. Keep the committed offline results usable.
+        db.focusSessions().settlePending()
     }
 
     suspend fun rate(id: String, state: FlowState) = edit(id, state)
@@ -142,9 +272,11 @@ class FocusRepository(
         val day = db.withTransaction {
             val dao = db.focusSessions()
             val row = dao.find(id) ?: return@withTransaction null
-            if (state == null) dao.delete(id)
-            else dao.rate(id, state, ActionScoreEngine.efficiency(row.copy(flowState = state)),
-                maxOf(clock().wall, row.updatedAt + 1))
+            if (state == null) {
+                db.doneRecords().deleteUneditedExtractions(id)
+                db.doneRecords().detachRemaining(id, clock().wall)
+                dao.delete(id)
+            } else dao.rate(id, state, ActionScoreEngine.efficiency(row.copy(flowState = state)), nextUpdate(row))
             db.recalculate(row.dateKey)
             row.dateKey
         }
