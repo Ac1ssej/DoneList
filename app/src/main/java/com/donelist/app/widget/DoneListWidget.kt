@@ -3,7 +3,9 @@ package com.donelist.app.widget
 import android.content.Context
 import android.content.Intent
 import androidx.compose.runtime.*
-import androidx.compose.ui.graphics.Color
+import android.content.res.Configuration
+import com.donelist.app.ui.theme.colors
+import com.donelist.app.ui.theme.dark
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.glance.*
@@ -28,25 +30,29 @@ class DoneListWidget : GlanceAppWidget() {
         val day = LocalDate.now().toString()
         container.widgetDay.value = day
         val snapshot = dao.find(day)
+        val initial = container.preferences.current()
         provideContent {
+            val prefs by container.preferences.data.collectAsState(initial)
+            val night = context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
+            val colors = prefs.colorPalette.colors(prefs.themeMode.dark(night))
             val today by container.widgetDay.collectAsState()
             val summary by key(today) { remember { dao.observe(today) }.collectAsState(snapshot.takeIf { today == day }) }
-            val green = ColorProvider(Color(0xFF2D6A4F))
+            val ink = ColorProvider(colors.primary)
             val intent = Intent(context, MainActivity::class.java)
-            Column(GlanceModifier.fillMaxSize().background(Color(0xFFF7F6F2))
+            Column(GlanceModifier.fillMaxSize().background(colors.background)
                 .clickable(actionStartActivity(intent)).padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
                 Row(GlanceModifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Column(GlanceModifier.defaultWeight()) {
-                        Text("行动力  ${summary?.actionScore ?: 0}", style = TextStyle(green, 20.sp, FontWeight.Bold))
-                        Text("今日完成 ${summary?.doneCount ?: 0} 件", style = TextStyle(green, 13.sp))
+                        Text("行动力  ${summary?.actionScore ?: 0}", style = TextStyle(ink, 20.sp, FontWeight.Bold))
+                        Text("今日完成 ${summary?.doneCount ?: 0} 件", style = TextStyle(ink, 13.sp))
                     }
                     Text("＋", modifier = GlanceModifier.clickable(actionStartActivity(
                         Intent(intent).setAction(MainActivity.QUICK_ADD).putExtra(MainActivity.QUICK_ADD, true))).padding(8.dp),
-                        style = TextStyle(green, 26.sp, FontWeight.Bold))
+                        style = TextStyle(ink, 26.sp, FontWeight.Bold))
                 }
                 val line = summary?.summaryText.orEmpty().trim().takeWhile { it !in "。！？!?\n" }
                 Text(line.ifBlank { "记下今天做成的小事" }, maxLines = 1,
-                    style = TextStyle(ColorProvider(Color(0xFF646B63)), 13.sp))
+                    style = TextStyle(ColorProvider(colors.onSurfaceVariant), 13.sp))
             }
         }
     }

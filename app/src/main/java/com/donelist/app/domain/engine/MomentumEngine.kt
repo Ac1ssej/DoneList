@@ -5,7 +5,8 @@ import java.time.LocalDate
 data class Momentum(
     val todayScore: Int, val weeklyAvg: Double, val monthlyAvg: Double,
     val displayHighEnergyStreak: Int, val todayMultiplier: Double,
-    val totalGrowthXp: Long, val bonusXp: Long
+    val totalGrowthXp: Long, val bonusXp: Long,
+    val streakBonus: Int, val weekBonus: Int, val monthBonus: Int
 )
 
 object MomentumEngine {
@@ -33,18 +34,20 @@ object MomentumEngine {
                 else -> 0
             }
             val weekly = when {
+                base == 0 -> 0
                 week >= 70 * 7 -> 15
                 week >= 55 * 7 -> 10
                 else -> 0
             }
-            val monthly = if (month >= 50 * 30) 10 else 0
-            val percent = if (base == 0) 100 else minOf(150, 100 + consecutive + weekly + monthly)
+            val monthly = if (base > 0 && month >= 50 * 30) 10 else 0
+            val percent = minOf(150, 100 + consecutive + weekly + monthly)
             // Round once per day, keeping exact half points independent of floating point error.
             val xp = (base * percent + 50) / 100
             total += xp
             bonus += xp - base
             if (day == today) return Momentum(points, week / 7.0, month / 30.0,
-                if (points < 60) yesterday else streak, percent / 100.0, total, bonus)
+                if (points < 60) yesterday else streak, percent / 100.0, total, bonus,
+                consecutive, weekly, monthly)
             day = day.plusDays(1)
         }
     }

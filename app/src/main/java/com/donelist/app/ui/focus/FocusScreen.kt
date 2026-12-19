@@ -5,7 +5,15 @@ import android.content.pm.PackageManager
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.*
 import androidx.compose.foundation.*
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextOverflow
+import com.donelist.app.data.ai.localTime
+import com.donelist.app.domain.engine.ActionScoreEngine
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.text.KeyboardOptions
@@ -25,23 +33,22 @@ import com.donelist.app.data.local.prefs.ActiveFocus.Phase
 import com.donelist.app.domain.model.*
 import com.donelist.app.ui.today.*
 import java.time.*
-import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 
-private val modes = listOf("倒计时", "番茄", "正计时")
+private val modes = listOf("倒计时", "正计时")
 private val flows = listOf("高效心流", "平稳投入", "略分散")
 
 @Composable
-internal fun MinutesDialog(title: String, initial: Int, close: () -> Unit, save: (Int) -> Unit) {
+internal fun MinutesDialog(title: String, initial: Int, close: () -> Unit, max: Int = 240, save: (Int) -> Unit) {
     var input by remember { mutableStateOf(initial.toString()) }
     val minutes = input.toIntOrNull()
     AlertDialog(onDismissRequest = close, title = { Text(title) }, text = {
-        OutlinedTextField(input, { input = it }, singleLine = true, label = { Text("1～240 分钟") },
+        OutlinedTextField(input, { input = it }, singleLine = true, label = { Text("1～$max 分钟") },
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
     }, confirmButton = {
-        TextButton(onClick = { save(requireNotNull(minutes)); close() }, enabled = minutes != null && minutes in 1..240) {
+        TextButton(onClick = { save(requireNotNull(minutes)); close() }, enabled = minutes != null && minutes in 1..max) {
             Text("确定")
         }
     }, dismissButton = { TextButton(onClick = close) { Text("取消") } })
@@ -55,33 +62,35 @@ fun FocusScreen(today: LocalDate, prefs: UserPreferences, vm: TodayViewModel) {
     val offer by focus.offerBreak.collectAsState()
     val rows by remember(today) { vm.done.focus(today.toString()) }.collectAsState(emptyList())
     val summary by remember(today) { vm.done.summary(today.toString()) }.collectAsState(null)
-    var editing by remember { mutableStateOf<FocusSession?>(null) }
+    var manual by remember { mutableStateOf(false) }
     LaunchedEffect(focus) { focus.recover(visible = true) }
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        item { Timer(active, prefs, vm) }
-        if (offer && active == null) item {
-            Panel {
-                Text("休息 ${prefs.pomodoroBreakMinutes} 分钟，放松一下。")
-                Row {
-                    Button(onClick = { vm.submit {
-                        focus.start(FocusMode.COUNTDOWN, prefs.pomodoroBreakMinutes.coerceIn(1, 240), "", Phase.BREAK)
-                    } }) { Text("开始休息") }
-                    TextButton(onClick = { focus.offerBreak.value = false }) { Text("跳过休息") }
-                }
+    val list = rememberLazyListState()
+    LaunchedEffect(rating?.id) { if (rating != null) list.animateScrollToItem(0) }
+    LazyColumn(state = list, modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        item {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(today.toString(), Modifier.weight(1f), style = type.labelLarge, color = palette.onSurfaceVariant)
+                TextButton(onClick = { manual = true }) { Text("＋ 补录") }
             }
-        }
-        rating?.let { row ->
-            item {
-                Panel {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("刚才的专注如何？", Modifier.weight(1f), style = type.titleMedium)
-                        TextButton(onClick = { focus.rating.value = null }) { Text("关闭") }
+            AnimatedVisibility(rating != null) {
+                rating?.let { key(it.id) { ReflectionPrompt(it, vm) } }
+            }
+            AnimatedVisibility(offer && active == null) {
+                Column(Modifier.padding(top = 10.dp)) {
+                    Panel {
+                        Text("休息 ${prefs.pomodoroBreakMinutes} 分钟，放松一下。")
+                        Row {
+                            Button(onClick = { vm.submit {
+                                focus.start(FocusMode.COUNTDOWN, prefs.pomodoroBreakMinutes.coerceIn(1, 240), "", Phase.BREAK)
+                            } }) { Text("开始休息") }
+                            TextButton(onClick = { focus.offerBreak.value = false }) { Text("跳过休息") }
+                        }
                     }
-                    Choices(flows, row.flowState.ordinal) { vm.submit { focus.rate(row.id, FlowState.entries[it]) } }
                 }
             }
         }
+        item { Timer(active, prefs, vm) }
         item {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text("今日独立专注流水", style = type.titleMedium)
@@ -90,35 +99,95 @@ fun FocusScreen(today: LocalDate, prefs: UserPreferences, vm: TodayViewModel) {
                     style = type.labelLarge, color = palette.primary)
             }
         }
-        items(rows, key = { it.id }) { row ->
-            Panel({ editing = row }) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(modes[row.mode.ordinal] + "  " + row.tag, Modifier.weight(1f), style = type.titleMedium)
-                    Text(flows[row.flowState.ordinal], style = type.labelLarge, color = palette.primary)
-                }
-                Text("${time(row.startedAt)} – ${time(row.endedAt)}  ·  ${row.actualSeconds / 60} 分 ${row.actualSeconds % 60} 秒",
-                    color = palette.onSurfaceVariant, style = type.bodyMedium)
-            }
-        }
+        items(rows, key = { it.id }) { row -> FocusCard(row, vm) }
     }
-    editing?.let { row ->
-        var confirm by remember { mutableStateOf(false) }
-        Sheet("调整心流状态", { editing = null }) {
-            Choices(flows, row.flowState.ordinal) {
-                vm.submit { focus.rate(row.id, FlowState.entries[it]) }
-                editing = null
+    if (manual) ManualSessionSheet(today, vm) { manual = false }
+}
+
+@Composable
+internal fun ReflectionField(text: String, change: (String) -> Unit) {
+    OutlinedTextField(text, change, Modifier.fillMaxWidth().testTag("reflection"), minLines = 3, maxLines = 7,
+        label = { Text("心得感受") }, placeholder = { Text("写下这段做了什么、感觉如何，AI 将自动分析专注强度并提取成果") })
+}
+
+@Composable
+private fun ReflectionPrompt(row: FocusSession, vm: TodayViewModel) {
+    var text by rememberSaveable { mutableStateOf("") }
+    var state by rememberSaveable { mutableIntStateOf(-1) }
+    val focus = vm.focus
+    Panel {
+        Text("刚才这段专注怎么样？", style = type.titleMedium)
+        ReflectionField(text) { text = it }
+        Choices(flows, state) { state = if (it == state) -1 else it }
+        Text("不选则由 AI 评估，手选后锁定强度。", style = type.bodySmall, color = palette.onSurfaceVariant)
+        Button(onClick = {
+            val choice = FlowState.entries.getOrNull(state)
+            focus.rating.value = null
+            vm.submit {
+                if (choice != null) {
+                    focus.updateIntensity(row.id, ActionScoreEngine.intensity(row.copy(flowState = choice)), choice)
+                }
+                if (text.isNotBlank()) focus.saveReflection(row.id, text.trim())
             }
-            TextButton(onClick = {
-                if (confirm) {
-                    vm.submit { focus.delete(row.id) }
-                    editing = null
-                } else confirm = true
-            }) { Text(if (confirm) "确认删除本次专注" else "删除流水", color = palette.error) }
+        }, enabled = text.isNotBlank() || state >= 0, modifier = Modifier.fillMaxWidth()) {
+            Text(if (text.isBlank() && state >= 0) "保存状态" else "保存并 AI 整理")
         }
+        TextButton(onClick = { focus.rating.value = null }) { Text("暂不写心得") }
     }
 }
 
-private fun time(ms: Long) = Instant.ofEpochMilli(ms).atZone(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("HH:mm"))
+@Composable
+internal fun FocusCard(row: FocusSession, vm: TodayViewModel) {
+    var edit by remember { mutableStateOf(false) }
+    val mode = if (row.source == FocusSource.MANUAL) "补录" else modes[row.mode.ordinal]
+    val intensity = ActionScoreEngine.intensity(row)
+    val range = "${localTime(row.startedAt)} – ${localTime(row.endedAt)}"
+    Panel({ edit = true }) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(range, Modifier.weight(1f), style = type.titleMedium)
+            BadgeText(mode)
+        }
+        Text(listOf(row.tag, "${row.actualSeconds / 60} 分 ${row.actualSeconds % 60} 秒",
+            "强度 ${intensity.fixed()}×" + if (row.intensityLocked) " · 已锁定" else "")
+            .filter(String::isNotBlank).joinToString("  ·  "), color = palette.primary, style = type.labelLarge)
+        if (row.reflection.isNotBlank()) Text(row.reflection, maxLines = 3, overflow = TextOverflow.Ellipsis)
+        if (row.aiIntensityReason.isNotBlank()) Text(row.aiIntensityReason, color = palette.onSurfaceVariant, style = type.bodySmall)
+        when (row.extractionStatus) {
+            ExtractionStatus.PENDING -> {
+                Text("正在整理心得…", style = type.labelMedium)
+                LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))
+            }
+            ExtractionStatus.FAILED -> Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("已保留离线成果", Modifier.weight(1f), style = type.bodySmall)
+                TextButton(onClick = { vm.submit { check(vm.focus.retryAnalysis(row.id)) } }) { Text("重试") }
+            }
+            else -> Unit
+        }
+    }
+    if (edit) {
+        var reflection by rememberSaveable { mutableStateOf(row.reflection) }
+        var manual by remember { mutableStateOf<Double?>(null) }
+        var confirm by remember { mutableStateOf(false) }
+        Sheet("编辑专注 · $range", { edit = false }) {
+            ReflectionField(reflection) { reflection = it }
+            val value = manual ?: intensity
+            Text("强度  ${value.fixed()}×   ·   拖动后锁定", style = type.labelLarge)
+            Slider(value.toFloat(), { manual = (it * 100).roundToInt() / 100.0 }, valueRange = 0.65f..1.35f)
+            Button(onClick = {
+                edit = false
+                if (vm.focus.rating.value?.id == row.id) vm.focus.rating.value = null
+                vm.submit {
+                    manual?.let { vm.focus.updateIntensity(row.id, it) }
+                    if (reflection != row.reflection) vm.focus.saveReflection(row.id, reflection.trim())
+                }
+            }, modifier = Modifier.fillMaxWidth()) { Text("保存修改") }
+            TextButton(onClick = {
+                if (confirm) { edit = false; vm.submit { vm.focus.delete(row.id) } }
+                else confirm = true
+            }) { Text(if (confirm) "确认删除本次专注" else "删除专注", color = palette.error) }
+        }
+    }
+}
 
 @Composable
 private fun Timer(timer: ActiveFocus?, prefs: UserPreferences, vm: TodayViewModel) {
@@ -155,10 +224,20 @@ private fun Timer(timer: ActiveFocus?, prefs: UserPreferences, vm: TodayViewMode
     val seconds = if (stopwatch) elapsed else (planned - elapsed).coerceAtLeast(0)
     val canFinish = !rest && elapsed >= 60
     Panel {
-        if (timer == null) Choices(modes, mode.ordinal) { mode = FocusMode.entries[it] }
-        else Text(if (rest) "番茄休息" else modes[timer.mode.ordinal] + "  " + timer.tag,
+        if (timer == null) Segments(modes, mode.ordinal) { mode = FocusMode.entries[it] }
+        else Text(if (rest) "休息中" else modes[timer.mode.ordinal] + "  " + timer.tag,
             style = type.titleMedium, color = palette.primary)
         Box(Modifier.fillMaxWidth().height(224.dp), contentAlignment = Alignment.Center) {
+            if (timer?.isRunning == true) {
+                val pulse = rememberInfiniteTransition(label = "呼吸").animateFloat(0f, 1f,
+                    infiniteRepeatable(tween(2400), RepeatMode.Reverse), label = "外缘")
+                val ink = palette.primary
+                Canvas(Modifier.size(224.dp)) {
+                    drawCircle(Brush.radialGradient(0.72f to Color.Transparent,
+                        0.91f to ink.copy(alpha = 0.12f + pulse.value * 0.25f), 1f to Color.Transparent,
+                        radius = size.minDimension / 2))
+                }
+            }
             CircularProgressIndicator(progress = { if (stopwatch) (elapsed % 60) / 60f else seconds.toFloat() / planned },
                 modifier = Modifier.size(216.dp), strokeWidth = 7.dp, strokeCap = StrokeCap.Round,
                 trackColor = palette.surfaceVariant)
@@ -166,14 +245,28 @@ private fun Timer(timer: ActiveFocus?, prefs: UserPreferences, vm: TodayViewMode
                 else String.format(Locale.ROOT, "%d:%02d:%02d", seconds / 3600, seconds / 60 % 60, seconds % 60)
             Text(display, style = type.displayLarge, fontSize = if (seconds < 3600) 50.sp else 34.sp)
         }
+        if (stopwatch) {
+            val prompt = when {
+                timer == null -> "正计时满 1 分钟后计入专注记录"
+                elapsed < 60 -> "还差 ${60 - elapsed} 秒计入有效专注"
+                else -> "已达计入阈值，可随时结束并记录"
+            }
+            Text(prompt, Modifier.align(Alignment.CenterHorizontally), style = type.bodyMedium, color = palette.primary)
+        }
         if (timer == null) {
             if (!stopwatch) {
                 val presets = listOf(15, 25, 45, 60)
                 Choices(presets.map { "${it}m" } + "自定义", presets.indexOf(minutes).let { if (it < 0) 4 else it }) {
                     if (it == 4) customize = true else minutes = presets[it]
                 }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("结束后提示休息（${prefs.pomodoroBreakMinutes} 分钟）", Modifier.weight(1f), style = type.bodyMedium)
+                    Switch(prefs.countdownBreakReminder, { enabled ->
+                        vm.updatePreferences { it.copy(countdownBreakReminder = enabled) }
+                    }, Modifier.testTag("breakReminder"))
+                }
             }
-            OutlinedTextField(tag, { tag = it }, Modifier.fillMaxWidth(), singleLine = true, label = { Text("标签（选填）") })
+            TagField(tag, vm) { tag = it }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Button(onClick = {
@@ -182,8 +275,7 @@ private fun Timer(timer: ActiveFocus?, prefs: UserPreferences, vm: TodayViewMode
                     permission.launch(Manifest.permission.POST_NOTIFICATIONS)
                 vm.submit {
                     when {
-                        timer == null -> focus.start(mode, minutes, tag, breakAfterFocus =
-                            mode == FocusMode.POMODORO || prefs.countdownBreakReminder)
+                        timer == null -> focus.start(mode, minutes, tag, breakAfterFocus = prefs.countdownBreakReminder)
                         timer.isRunning -> focus.pause()
                         else -> focus.resume()
                     }

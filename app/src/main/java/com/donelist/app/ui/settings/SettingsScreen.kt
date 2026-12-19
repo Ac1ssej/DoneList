@@ -17,7 +17,7 @@ import androidx.compose.ui.unit.dp
 import com.donelist.app.data.backup.ImportMode
 import com.donelist.app.data.local.entity.Habit
 import com.donelist.app.data.local.prefs.UserPreferences
-import com.donelist.app.domain.model.ThemeMode
+import com.donelist.app.ui.theme.PalettePicker
 import com.donelist.app.ui.focus.MinutesDialog
 import com.donelist.app.ui.today.*
 import java.io.File
@@ -48,10 +48,12 @@ private fun Appearance(prefs: UserPreferences, vm: TodayViewModel) {
     var editing by remember { mutableStateOf<String?>(null) }
     Panel {
         Text("外观与专注", style = type.titleMedium)
-        Choices(listOf("跟随系统", "浅色", "深色"), prefs.themeMode.ordinal) { index ->
-            vm.updatePreferences { it.copy(themeMode = ThemeMode.entries[index]) }
+        PalettePicker(prefs, vm)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("倒计时结束后提示休息", Modifier.weight(1f))
+            Switch(prefs.countdownBreakReminder, { enabled -> vm.updatePreferences { it.copy(countdownBreakReminder = enabled) } })
         }
-        listOf("默认专注时长" to prefs.defaultFocusMinutes, "番茄休息" to prefs.pomodoroBreakMinutes).forEach { (name, value) ->
+        listOf("默认专注时长" to prefs.defaultFocusMinutes, "休息时长" to prefs.pomodoroBreakMinutes).forEach { (name, value) ->
             Row(Modifier.fillMaxWidth().clickable { editing = name }.padding(vertical = 8.dp)) {
                 Text(name, Modifier.weight(1f))
                 Text("$value 分钟  ›", color = palette.primary, style = type.labelLarge)
@@ -67,7 +69,7 @@ private fun Appearance(prefs: UserPreferences, vm: TodayViewModel) {
         }
     }
     editing?.let { title ->
-        val rest = title == "番茄休息"
+        val rest = title == "休息时长"
         MinutesDialog(title, if (rest) prefs.pomodoroBreakMinutes else prefs.defaultFocusMinutes, { editing = null }) { n ->
             vm.updatePreferences { if (rest) it.copy(pomodoroBreakMinutes = n) else it.copy(defaultFocusMinutes = n) }
         }
@@ -78,12 +80,9 @@ private fun Appearance(prefs: UserPreferences, vm: TodayViewModel) {
 private fun Habits(vm: TodayViewModel) {
     val habits by vm.habits.collectAsState()
     var selected by remember { mutableStateOf<Habit?>(null) }
-    var edit by remember { mutableStateOf(false) }
+    if (habits.isEmpty()) return
     Panel {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("长期习惯", Modifier.weight(1f), style = type.titleMedium)
-            TextButton(onClick = { selected = null; edit = true }) { Text("新建习惯") }
-        }
+        Text("历史习惯", style = type.titleMedium)
         habits.forEachIndexed { index, habit ->
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(habit.name + if (habit.isArchived) " · 已归档" else "", Modifier.weight(1f))
@@ -94,11 +93,11 @@ private fun Habits(vm: TodayViewModel) {
                         else Icon(Icons.Outlined.KeyboardArrowDown, "下移${habit.name}")
                     }
                 }
-                TextButton(onClick = { selected = habit; edit = true }) { Text("编辑") }
+                TextButton(onClick = { selected = habit }) { Text("编辑") }
             }
         }
     }
-    if (edit) HabitEditor(selected, vm) { edit = false }
+    selected?.let { HabitEditor(it, vm) { selected = null } }
 }
 
 @Composable

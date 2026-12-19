@@ -47,18 +47,16 @@ class FocusRepository(
 
     suspend fun start(
         mode: FocusMode, minutes: Int, tag: String, phase: Phase = Phase.FOCUS,
-        breakAfterFocus: Boolean = mode == FocusMode.POMODORO
+        breakAfterFocus: Boolean = false
     ) = mutex.withLock {
         if (store.current() != null) return@withLock
-        // The v1 screen still offers a Pomodoro preset. Persist only the two v2 modes.
-        val normalized = if (mode == FocusMode.POMODORO) FocusMode.COUNTDOWN else mode
-        require(phase == Phase.FOCUS || normalized == FocusMode.COUNTDOWN && offerBreak.value)
+        require(phase == Phase.FOCUS || mode == FocusMode.COUNTDOWN && offerBreak.value)
         val planned = if (mode == FocusMode.STOPWATCH) 0 else minutes.also { require(it in 1..240) } * 60
         val resets = if (phase == Phase.BREAK) 0 else store.pendingResets()
         val now = clock()
-        val timer = ActiveFocus(UUID.randomUUID().toString(), phase, normalized, tag.trim(), planned,
+        val timer = ActiveFocus(UUID.randomUUID().toString(), phase, mode, tag.trim(), planned,
             0, now.elapsed, now.wall, now.boot, true, 0, resets, now.wall,
-            breakAfterFocus = normalized == FocusMode.COUNTDOWN && (phase == Phase.BREAK || breakAfterFocus))
+            breakAfterFocus = mode == FocusMode.COUNTDOWN && (phase == Phase.BREAK || breakAfterFocus))
         store.save(timer)
         offerBreak.value = false
         if (phase == Phase.FOCUS) rating.value = null
@@ -245,12 +243,12 @@ class FocusRepository(
         true
     }
 
-    suspend fun updateIntensity(sessionId: String, intensity: Double): Boolean = mutex.withLock {
+    suspend fun updateIntensity(sessionId: String, intensity: Double, state: FlowState? = null): Boolean = mutex.withLock {
         require(intensity in ActionScoreConfig.EFFICIENCY_MIN..ActionScoreConfig.EFFICIENCY_MAX)
         val saved = db.withTransaction {
             val old = db.focusSessions().find(sessionId) ?: return@withTransaction null
             val status = if (old.extractionStatus == ExtractionStatus.PENDING) ExtractionStatus.DONE else old.extractionStatus
-            saveScored(old.copy(aiIntensity = intensity, aiIntensityReason = "手动调整", intensityLocked = true,
+            saveScored(old.copy(flowState = state ?: old.flowState, aiIntensity = intensity, aiIntensityReason = "手动调整", intensityLocked = true,
                 revision = old.revision + 1, extractionStatus = status, updatedAt = nextUpdate(old)))
         } ?: return@withLock false
         changed(saved.dateKey)

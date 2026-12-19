@@ -127,7 +127,7 @@ object BackupValidator {
         }
         for (session in focusSessions) with(session) {
             date(dateKey)
-            require(mode != FocusMode.POMODORO && revision > 0)
+            require(revision > 0)
             require(aiIntensity in C.EFFICIENCY_MIN..C.EFFICIENCY_MAX)
             require(aiIntensityReason.codePointCount(0, aiIntensityReason.length) <= 40)
             require(actualSeconds >= C.MIN_VALID_FOCUS_SECONDS && pauseCount >= 0 && resetCount >= 0)

@@ -2,6 +2,7 @@ package com.donelist.app.domain.engine
 
 import com.donelist.app.data.local.entity.DailySummary
 import com.donelist.app.data.local.entity.DoneRecord
+import com.donelist.app.data.local.entity.UnlockedLandmark
 import com.donelist.app.domain.model.RecordMode
 import java.time.LocalDate
 import java.time.YearMonth
@@ -9,7 +10,8 @@ import java.time.YearMonth
 data class ActivityDay(val dateKey: String, val actionScore: Int, val doneCount: Int, val focusSeconds: Long)
 data class GrowthHistory(val total: Long, val streak: StreakResult, val map: GrowthProgress,
                          val weeks: List<List<HeatDay?>>, val momentum: Momentum,
-                         val achievements: AchievementMetaphors)
+                         val achievements: AchievementMetaphors, val bestScore: Int,
+                         val snapshots: Map<String, UnlockedLandmark>)
 data class HeatDay(val date: LocalDate, val score: Int) {
     val level get() = (score.coerceIn(0, 100) + 24) / 25
 }
@@ -30,7 +32,7 @@ object HistoryStats {
         }
     }
 
-    fun growth(today: LocalDate, days: List<ActivityDay>, unlocked: Set<String>,
+    fun growth(today: LocalDate, days: List<ActivityDay>, unlocked: List<UnlockedLandmark>,
                focus: List<FocusTotals>, feynmanCount: Int): GrowthHistory {
         val scores = days.associate { it.dateKey to it.actionScore }
         val active = days.filter { StreakEngine.isActive(it.doneCount, it.focusSeconds) }
@@ -46,9 +48,11 @@ object HistoryStats {
         }
         val momentum = MomentumEngine.calculate(today, days)
         val achievements = AchievementMetaphorEngine.calculate(focus, days.sumOf { it.doneCount }, feynmanCount)
-        val map = GrowthMapEngine.calculate(momentum.totalGrowthXp, unlocked, achievements.focusMinutes,
-            achievements.reflections, scores.values.maxOrNull() ?: 0)
-        return GrowthHistory(total, streak, map, weeks, momentum, achievements)
+        val snapshots = unlocked.associateBy { it.nodeId }
+        val best = scores.values.maxOrNull() ?: 0
+        val map = GrowthMapEngine.calculate(momentum.totalGrowthXp, snapshots.keys, achievements.focusMinutes,
+            achievements.reflections, best)
+        return GrowthHistory(total, streak, map, weeks, momentum, achievements, best, snapshots)
     }
 
     fun trend(today: LocalDate, records: List<DoneRecord>): HabitTrend {

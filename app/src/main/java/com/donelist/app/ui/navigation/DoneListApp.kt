@@ -1,6 +1,11 @@
 package com.donelist.app.ui.navigation
 
 import android.content.*
+import androidx.compose.animation.*
+import androidx.compose.animation.core.tween
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.graphics.luminance
+import androidx.core.view.WindowCompat
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
@@ -16,6 +21,9 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.compose.*
 import com.donelist.app.domain.model.ThemeMode
+import com.donelist.app.domain.model.ColorPalette
+import com.donelist.app.ui.theme.PalettePicker
+import com.donelist.app.ui.growth.GrowthMapScreen
 import com.donelist.app.ui.growth.GrowthScreen
 import com.donelist.app.ui.review.ReviewScreen
 import com.donelist.app.ui.settings.SettingsScreen
@@ -52,22 +60,36 @@ fun DoneListApp(currentDate: LocalDate, quickAdd: Int, vm: TodayViewModel = view
         })
         onDispose { context.unregisterReceiver(receiver) }
     }
+    val map = entry?.destination?.route == "growth_map"
+    var picking by remember { mutableStateOf(false) }
     val settings = entry?.destination?.route == "settings"
     var adding by remember { mutableStateOf(false) }
     LaunchedEffect(quickAdd) {
         if (quickAdd > 0) {
             nav.popBackStack(Tab.TODAY.name, false)
+            picking = false
             adding = true
         }
     }
     val notices = remember { SnackbarHostState() }
     LaunchedEffect(vm) { vm.notices.collect { notices.showSnackbar(it) } }
 
-    DoneListTheme(prefs?.themeMode ?: ThemeMode.SYSTEM) {
+    DoneListTheme(prefs?.themeMode ?: ThemeMode.SYSTEM, prefs?.colorPalette ?: ColorPalette.EMERALD) {
+        val view = LocalView.current
+        val light = palette.background.luminance() > 0.5f
+        SideEffect {
+            (context as? android.app.Activity)?.let {
+                val bars = WindowCompat.getInsetsController(it.window, view)
+                bars.isAppearanceLightStatusBars = light
+                bars.isAppearanceLightNavigationBars = light
+            }
+        }
+        if (picking) prefs?.let { Sheet("调色盘", { picking = false }) { PalettePicker(it, vm) } }
+
         Scaffold(
             snackbarHost = { SnackbarHost(notices) },
             topBar = {
-                Row(Modifier.fillMaxWidth().statusBarsPadding().padding(start = 20.dp, end = 8.dp),
+                if (!map) Row(Modifier.fillMaxWidth().statusBarsPadding().padding(start = 20.dp, end = 8.dp),
                     verticalAlignment = Alignment.CenterVertically) {
                     if (settings) IconButton(onClick = { nav.popBackStack() }) {
                         Icon(Icons.AutoMirrored.Outlined.ArrowBack, "返回")
@@ -80,13 +102,16 @@ fun DoneListApp(currentDate: LocalDate, quickAdd: Int, vm: TodayViewModel = view
                             style = MaterialTheme.typography.bodyMedium)
                     }
                     Spacer(Modifier.weight(1f))
+                    if (!settings) IconButton(onClick = { picking = true }, enabled = prefs != null) {
+                        Icon(Icons.Outlined.Palette, "调色盘")
+                    }
                     if (!settings) IconButton(onClick = { nav.navigate("settings") }, enabled = prefs != null) {
                         Icon(Icons.Outlined.Settings, "设置")
                     }
                 }
             },
             bottomBar = {
-                if (!settings) NavigationBar(containerColor = MaterialTheme.colorScheme.surface, tonalElevation = 0.dp) {
+                if (!settings && !map) NavigationBar(containerColor = MaterialTheme.colorScheme.surface, tonalElevation = 0.dp) {
                     Tab.entries.forEach { item ->
                         NavigationBarItem(
                             selected = item == tab, icon = { Icon(item.icon, null) }, label = { Text(item.label) },
@@ -105,17 +130,21 @@ fun DoneListApp(currentDate: LocalDate, quickAdd: Int, vm: TodayViewModel = view
                 }
             },
             floatingActionButton = {
-                if (!settings && tab == Tab.TODAY) FloatingActionButton(
+                if (!settings && !map && tab == Tab.TODAY) FloatingActionButton(
                     onClick = { adding = true }, containerColor = MaterialTheme.colorScheme.primary
                 ) { Icon(Icons.Outlined.Add, "随手记") }
             }
         ) { padding ->
-            NavHost(nav, Tab.TODAY.name, Modifier.padding(padding)) {
+            NavHost(nav, Tab.TODAY.name, Modifier.padding(padding),
+                enterTransition = { fadeIn(tween(220)) + slideInHorizontally(tween(220)) { it / 12 } },
+                popEnterTransition = { fadeIn(tween(220)) + slideInHorizontally(tween(220)) { -it / 12 } },
+                exitTransition = { fadeOut(tween(140)) }) {
                 composable(Tab.TODAY.name) {
                     key(today) { TodayScreen(today.toString(), vm, adding) { adding = false } }
                 }
                 composable(Tab.REVIEW.name) { ReviewScreen(today, vm) }
-                composable(Tab.GROWTH.name) { GrowthScreen(today, vm) }
+                composable(Tab.GROWTH.name) { GrowthScreen(today, vm) { nav.navigate("growth_map") } }
+                composable("growth_map") { GrowthMapScreen(today, vm) { nav.popBackStack() } }
                 composable(Tab.FOCUS.name) { prefs?.let { FocusScreen(today, it, vm) } }
                 composable("settings") { prefs?.let { SettingsScreen(it, vm) } }
             }

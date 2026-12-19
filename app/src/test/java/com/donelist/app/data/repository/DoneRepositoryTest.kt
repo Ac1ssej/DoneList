@@ -298,6 +298,7 @@ class DoneRepositoryTest {
         db.focusSessions().save(listOf(session, session.copy(id = "b", startedAt = 1, endedAt = 90),
             session.copy(id = "a", endedAt = 100), session.copy(id = "d", tag = "阅读")))
         assertEquals(listOf("b", "c", "d", "a"), db.focusSessions().forDay(day).map { it.id })
+        assertEquals(db.focusSessions().forDay(day), repo.focus(day).first())
         val done = task.copy(id = "a", completedAt = 100, tag = "实验")
         db.doneRecords().save(listOf(done, done.copy(id = "b", completedAt = 90, tag = "\t数学　"),
             done.copy(id = "c", completedAt = 90, tag = "阅读")))
@@ -311,6 +312,24 @@ class DoneRepositoryTest {
         assertEquals(" 数学 ", db.focusSessions().find("c")?.tag)
         db.habits().save((1..12).map { habit.copy(id = "h$it", name = "新$it", updatedAt = 200L + it) })
         assertEquals((12 downTo 3).map { "新$it" }, repo.recentTags.first())
+    }
+
+    @Test fun hiddenTagsStayInHistoryAndJournalCombinesBothSourcesByTime() = runBlocking {
+        db.focusSessions().save(listOf(FocusSession("f", day, FocusMode.STOPWATCH, " 阅读 ", 0, 60,
+            startedAt = 10, endedAt = 60010, reflection = "读完第三章")))
+        db.doneRecords().save(listOf(
+            task.copy(id = "a", tag = "阅读", completedAt = 61000, feynmanReflection = "复述要点"),
+            task.copy(id = "b", tag = "数学", completedAt = 200, feynmanReflection = "整理错题"),
+            task.copy(id = "c", tag = "阅读", completedAt = 80000, feynmanReflection = "　 ")))
+        repo.hideTag("阅读")
+        assertEquals(listOf("数学"), repo.recentTags.first())
+        assertEquals(listOf("阅读", "数学"), repo.usedTags.first())
+        val (records, sessions) = repo.tagHistory("阅读").first()
+        assertEquals(listOf("c", "a"), records.map { it.id })
+        assertEquals("f", sessions.single().id)
+        val journal = repo.journal.first()
+        assertEquals(listOf("复述要点", "读完第三章", "整理错题"), journal.map { it.text })
+        assertEquals(listOf(null, 10L, null), journal.map { it.start })
     }
 
     @Test fun unlockChecksFreshBalancesAndSecretsInsideTransaction() = runBlocking {

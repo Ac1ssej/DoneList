@@ -174,11 +174,11 @@ class FocusRepositoryTest {
     }
 
     @Test fun breakOnlyRemindsAndNeverAddsFocus() = runBlocking {
-        focus.start(FocusMode.POMODORO, 1, "")
+        focus.start(FocusMode.COUNTDOWN, 1, "", breakAfterFocus = true)
         advance(60_000)
         focus.recover()
         assertTrue(focus.offerBreak.value)
-        focus.start(FocusMode.POMODORO, 5, "", Phase.BREAK)
+        focus.start(FocusMode.COUNTDOWN, 5, "", Phase.BREAK)
         advance(300_000)
         focus.recover()
         focus.recover()

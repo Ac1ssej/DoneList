@@ -105,7 +105,7 @@ interface FocusSessionDao {
     @Query("DELETE FROM focus_sessions WHERE id = :id")
     suspend fun delete(id: String)
 
-    @Query("SELECT * FROM focus_sessions WHERE date_key = :day AND actual_seconds >= 60 ORDER BY started_at DESC, ended_at DESC, id DESC")
+    @Query("SELECT * FROM focus_sessions WHERE date_key = :day AND actual_seconds >= 60 ORDER BY started_at ASC, ended_at ASC, id ASC")
     fun observe(day: String): Flow<List<FocusSession>>
 
     @Query("SELECT * FROM focus_sessions WHERE date_key = :day AND actual_seconds >= 60 ORDER BY started_at ASC, ended_at ASC, id ASC")
@@ -248,6 +248,30 @@ interface TagHistoryDao {
     """)
     fun recent(): Flow<List<String>>
 
+    @Query("""
+        SELECT label FROM (
+            SELECT trim(tag, $WHITESPACE) AS label, ended_at AS used FROM focus_sessions
+            UNION ALL SELECT trim(tag, $WHITESPACE), completed_at FROM done_records
+        ) WHERE label != '' GROUP BY label ORDER BY max(used) DESC, label
+    """)
+    fun used(): Flow<List<String>>
+
+    @Query("SELECT * FROM done_records WHERE trim(tag, $WHITESPACE) = :label ORDER BY completed_at DESC, id")
+    fun records(label: String): Flow<List<DoneRecord>>
+
+    @Query("SELECT * FROM focus_sessions WHERE trim(tag, $WHITESPACE) = :label ORDER BY started_at DESC, ended_at DESC, id DESC")
+    fun sessions(label: String): Flow<List<FocusSession>>
+
+    @Query("""
+        SELECT date_key AS dateKey, started_at AS start, ended_at AS time, tag, reflection AS text
+        FROM focus_sessions WHERE trim(reflection, $WHITESPACE) != ''
+        UNION ALL
+        SELECT date_key, NULL, completed_at, CASE WHEN tag = '' THEN title ELSE tag END, feynman_reflection
+        FROM done_records WHERE trim(feynman_reflection, $WHITESPACE) != ''
+        ORDER BY time DESC
+    """)
+    fun journal(): Flow<List<JournalEntry>>
+
     @Query("SELECT * FROM hidden_tags ORDER BY tag")
     suspend fun all(): List<HiddenTag>
 
@@ -257,3 +281,5 @@ interface TagHistoryDao {
     @Query("DELETE FROM hidden_tags")
     suspend fun clear()
 }
+
+data class JournalEntry(val dateKey: String, val start: Long?, val time: Long, val tag: String, val text: String)

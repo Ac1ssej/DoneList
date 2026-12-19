@@ -178,8 +178,10 @@ class BackupRepositoryTest {
         assertFalse(business.acceptSuggestion(day, "错误建议"))
         assertTrue(business.acceptSuggestion(day, suggestion))
         assertEquals(8, count.get())
-        business.reevaluate(done.id)
-        withTimeout(5000) { while (count.get() < 10) delay(10) }
+        // The evaluation schedules its debounced summary after notifying the backup.
+        // Wait for both before issuing the force-refresh that supersedes that summary.
+        withTimeout(5000) { requireNotNull(business.reevaluate(done.id)).join() }
+        assertEquals(10, count.get())
         business.refresh(day).join()
         assertEquals(11, count.get())
         dispatcher.scheduler.advanceTimeBy(4999)

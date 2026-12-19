@@ -33,6 +33,11 @@ class DoneRepository(
         .map { HistoryStats.month(month, it) }
 
     val recentTags = db.tags().recent()
+    val usedTags = db.tags().used()
+    val journal = db.tags().journal()
+    fun tagHistory(tag: String) = combine(db.tags().records(tag), db.tags().sessions(tag)) { records, sessions ->
+        records to sessions
+    }
 
     suspend fun hideTag(tag: String) = importMutex.withLock {
         require(tag.isNotBlank())
@@ -46,7 +51,7 @@ class DoneRepository(
 
     private suspend fun growthSnapshot(today: LocalDate, unlocked: List<UnlockedLandmark>): GrowthHistory = with(db.landmarks()) {
         val day = today.toString()
-        HistoryStats.growth(today, activity(day), unlocked.mapTo(mutableSetOf()) { it.nodeId }, focusTotals(day), feynmanCount(day))
+        HistoryStats.growth(today, activity(day), unlocked, focusTotals(day), feynmanCount(day))
     }
 
     suspend fun unlockLandmark(nodeId: String): Boolean = importMutex.withLock {
@@ -174,34 +179,32 @@ class DoneRepository(
         if (day != null) recordsChanged(day)
     }
 
-    suspend fun reevaluate(id: String) = importMutex.withLock {
+    suspend fun reevaluate(id: String): Job? = importMutex.withLock {
         val row = db.withTransaction {
             val old = db.doneRecords().find(id) ?: return@withTransaction null
             val unlocked = old.copy(difficultyLocked = false, revision = old.revision + 1,
                 updatedAt = System.currentTimeMillis())
             db.doneRecords().save(listOf(unlocked))
             unlocked
-        } ?: return@withLock
+        } ?: return@withLock null
         onDataChanged()
         evaluate(row, manualRequest = true)
     }
 
-    private fun evaluate(row: DoneRecord, manualRequest: Boolean) {
-        evaluations.launch {
-            if (!manualRequest && !ai.onlineEnabled()) return@launch
-            val result = ai.evaluateTask(row.input())
-            ensureActive()
-            val level = result.milestone.takeIf { row.recordMode == RecordMode.MILESTONE }
-            val updated = row.copy(difficultyScore = result.difficulty, milestoneLevel = level ?: row.milestoneLevel)
-            val changed = db.withTransaction {
-                val count = db.doneRecords().updateDifficulty(row.id, row.revision, updated.difficultyScore,
-                    result.source, result.reason.limitChars(40), ActionScoreEngine.taskScore(updated),
-                    System.currentTimeMillis(), level)
-                if (count == 1) db.recalculate(row.dateKey)
-                count == 1
-            }
-            if (changed) recordsChanged(row.dateKey)
+    private fun evaluate(row: DoneRecord, manualRequest: Boolean): Job = evaluations.launch {
+        if (!manualRequest && !ai.onlineEnabled()) return@launch
+        val result = ai.evaluateTask(row.input())
+        ensureActive()
+        val level = result.milestone.takeIf { row.recordMode == RecordMode.MILESTONE }
+        val updated = row.copy(difficultyScore = result.difficulty, milestoneLevel = level ?: row.milestoneLevel)
+        val changed = db.withTransaction {
+            val count = db.doneRecords().updateDifficulty(row.id, row.revision, updated.difficultyScore,
+                result.source, result.reason.limitChars(40), ActionScoreEngine.taskScore(updated),
+                System.currentTimeMillis(), level)
+            if (count == 1) db.recalculate(row.dateKey)
+            count == 1
         }
+        if (changed) recordsChanged(row.dateKey)
     }
 
     private fun recordsChanged(day: String) {

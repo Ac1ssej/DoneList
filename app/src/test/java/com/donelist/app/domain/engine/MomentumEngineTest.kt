@@ -44,6 +44,20 @@ class MomentumEngineTest {
         assertEquals(30, days(30, 100).displayHighEnergyStreak)
     }
 
+    @Test fun displayedBonusesExplainTheActualMultiplierEvenOnEmptyDays() {
+        val past = (1..30).map { day(it, 90) }
+        with(result(past)) {
+            assertEquals(30, displayHighEnergyStreak)
+            assertEquals(0, streakBonus + weekBonus + monthBonus)
+        }
+        with(result(past + day(0, 80))) {
+            assertEquals(25, streakBonus)
+            assertEquals(15, weekBonus)
+            assertEquals(10, monthBonus)
+            assertEquals(todayMultiplier, 1 + (streakBonus + weekBonus + monthBonus) / 100.0, 0.0)
+        }
+    }
+
     @Test fun shieldProtectsActivityButDoesNotExtendHighEnergy() {
         val days = (2..8).map { day(it, 80) } + day(0, 80)
         val active = days.map { LocalDate.parse(it.dateKey) }.toSet()
