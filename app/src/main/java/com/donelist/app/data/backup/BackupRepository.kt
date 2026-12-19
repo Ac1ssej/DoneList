@@ -126,7 +126,7 @@ class BackupRepository(
         val localHabits = local?.habits.orEmpty().associateBy { it.id }
         habits().save(data.habits.filter { it.updatedAt > (localHabits[it.id]?.updatedAt ?: -1) })
         val changed = mutableSetOf<String>()
-        val newRecords = data.doneRecords.filter { it.updatedAt > (localRecords[it.id]?.updatedAt ?: -1) }
+        val newRecords = data.doneRecords.filter { it.winsMergeAgainst(localRecords[it.id]) }
         val newFocus = data.focusSessions.filter { it.updatedAt > (localFocus[it.id]?.updatedAt ?: -1) }
         for (row in newRecords) {
             val old = localRecords[row.id]

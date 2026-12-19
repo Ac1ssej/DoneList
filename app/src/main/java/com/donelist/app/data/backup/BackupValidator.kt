@@ -61,7 +61,7 @@ object BackupValidator {
         data.doneRecords.forEach(::check)
         // A winning focus move must not strand a local child that survives this merge.
         localRecords.values.forEach {
-            if (it.updatedAt >= (incoming[it.id]?.updatedAt ?: -1)) check(it)
+            if (incoming[it.id]?.winsMergeAgainst(it) != true) check(it)
         }
     }
 

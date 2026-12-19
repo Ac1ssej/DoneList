@@ -551,6 +551,36 @@ class BackupRepositoryTest {
         Unit
     }
 
+    @Test fun newerUnbindingCannotEraseAnEditedExtractionInEitherMergeDirection() = runBlocking {
+        val doc = track("systems", "CS-4")
+        val itemId = doc.items.single().id
+        val linked = session.copy(planItemId = itemId, planMatchLocked = true)
+        val original = DoneRecord(dateKey = day, title = "推导补码", recordMode = RecordMode.MILESTONE,
+            milestoneLevel = MilestoneLevel.EXPLORE, completedAt = session.endedAt, sourceFocusId = session.id,
+            isAiExtracted = true, planItemId = itemId, difficultySource = DifficultySource.AI_OFFLINE)
+        val base = empty.copy(weeklyPlans = listOf(doc.plan), planItems = doc.items,
+            focusSessions = listOf(linked), doneRecords = listOf(original))
+        repo.importJson(json(base), REPLACE_ALL)
+        db.focusSessions().save(listOf(linked.copy(planItemId = null, updatedAt = 1200000, revision = 2)))
+        db.doneRecords().rebind(session.id, null, 1200000)
+        val unbound = exported()
+        val edited = original.copy(userEdited = true, title = "默画补码电路", detailNote = "独立验证",
+            feynmanReflection = "符号位进位异或", difficultyLocked = true, difficultyScore = 1.5,
+            difficultySource = DifficultySource.USER_MANUAL, updatedAt = 1100000, revision = 2)
+        val manual = base.copy(doneRecords = listOf(edited))
+        for ((first, second) in listOf(manual to unbound, unbound to manual)) {
+            repo.importJson(json(first), REPLACE_ALL)
+            repo.importJson(json(second), MERGE_BY_UUID)
+            val merged = exported()
+            assertEquals(edited, merged.doneRecords.single())
+            assertNull(merged.focusSessions.single().planItemId)
+            repo.importJson(json(second), MERGE_BY_UUID)
+            assertEquals(merged, exported())
+            db.doneRecords().deleteUneditedExtractions(session.id)
+            assertEquals(edited, db.doneRecords().find(edited.id))
+        }
+    }
+
     @Test fun frozenV2AndNaturalKeyMergeAreLossless() = runBlocking {
         val raw = requireNotNull(javaClass.getResource("/v2.0.0.json")).readText()
         assertFalse("planItemId" in raw)
