@@ -14,6 +14,10 @@ interface PlanDao {
         (SELECT i.id FROM plan_items i JOIN weekly_plans p ON p.id=i.plan_id
         WHERE p.week_start<=:end AND p.week_end>=:start) ORDER BY completed_at, id""")
     fun records(start: String, end: String): Flow<List<DoneRecord>>
+    @Query("SELECT * FROM weekly_plans WHERE :day BETWEEN week_start AND week_end ORDER BY id")
+    suspend fun covering(day: String): List<WeeklyPlan>
+    @Query("SELECT coalesce(sum(actual_seconds),0) FROM focus_sessions WHERE plan_item_id=:id")
+    suspend fun seconds(id: String): Long
     @Query("SELECT * FROM weekly_plans ORDER BY id")
     suspend fun all(): List<WeeklyPlan>
     @Query("SELECT * FROM plan_items ORDER BY id")

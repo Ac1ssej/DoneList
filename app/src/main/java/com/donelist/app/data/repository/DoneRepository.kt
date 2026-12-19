@@ -8,6 +8,9 @@ import com.donelist.app.domain.engine.*
 import com.donelist.app.domain.model.*
 import java.time.LocalDate
 import java.time.YearMonth
+import java.util.concurrent.ConcurrentHashMap
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.sync.Mutex
@@ -22,6 +25,7 @@ class DoneRepository(
     private val onDataChanged: () -> Unit = {}
 ) {
     private val evaluations = CoroutineScope(scope.coroutineContext + SupervisorJob(scope.coroutineContext.job))
+    private val pending = ConcurrentHashMap<String, Job>()
     val habits = db.habits().observe()
     fun records(day: String) = db.doneRecords().observe(day)
     fun summary(day: String) = db.dailySummaries().observe(day)
@@ -141,16 +145,21 @@ class DoneRepository(
                 require(old.dateKey == record.dateKey)
             } else require(old == null)
             val habit = record.habitId?.let { requireNotNull(db.habits().find(it)) }
+            val linked = old?.sourceFocusId != null
+            val input = db.plans().inputFor(record.copy(sourceFocusId = old?.sourceFocusId))
+            val offline = OfflineAiEngine.evaluateTask(input)
             val initial = when {
                 manual != null -> TaskEvaluation(manual, null, "手动调整", DifficultySource.USER_MANUAL)
                 old?.difficultyLocked == true && old.habitId == record.habitId ->
                     TaskEvaluation(old.difficultyScore, null, old.difficultyReason, old.difficultySource)
                 habit?.difficultyLocked == true -> TaskEvaluation(habit.defaultDifficulty, null,
                     habit.difficultyReason.limitChars(40), DifficultySource.HABIT_DEFAULT)
-                else -> OfflineAiEngine.evaluateTask(record.input())
+                else -> offline
             }
             val row = record.copy(
                 sourceFocusId = old?.sourceFocusId,
+                planItemId = if (linked) old?.planItemId else offline.matchedPlanItemId,
+                matchedSubstepsJson = if (linked) old!!.matchedSubstepsJson else Json.encodeToString(offline.matchedSubsteps),
                 isAiExtracted = old?.isAiExtracted ?: false,
                 userEdited = editing,
                 revision = (old?.revision ?: 0L) + 1,
@@ -164,6 +173,7 @@ class DoneRepository(
             db.recalculate(row.dateKey)
             scored
         } ?: return@withLock false
+        pending.remove(saved.id)?.cancel()
         recordsChanged(saved.dateKey)
         if (!saved.difficultyLocked) evaluate(saved, manualRequest = false)
         true
@@ -176,6 +186,7 @@ class DoneRepository(
             db.recalculate(old.dateKey)
             old.dateKey
         }
+        pending.remove(id)?.cancel()
         if (day != null) recordsChanged(day)
     }
 
@@ -191,20 +202,36 @@ class DoneRepository(
         evaluate(row, manualRequest = true)
     }
 
-    private fun evaluate(row: DoneRecord, manualRequest: Boolean): Job = evaluations.launch {
-        if (!manualRequest && !ai.onlineEnabled()) return@launch
-        val result = ai.evaluateTask(row.input())
-        ensureActive()
-        val level = result.milestone.takeIf { row.recordMode == RecordMode.MILESTONE }
-        val updated = row.copy(difficultyScore = result.difficulty, milestoneLevel = level ?: row.milestoneLevel)
-        val changed = db.withTransaction {
-            val count = db.doneRecords().updateDifficulty(row.id, row.revision, updated.difficultyScore,
-                result.source, result.reason.limitChars(40), ActionScoreEngine.taskScore(updated),
-                System.currentTimeMillis(), level)
-            if (count == 1) db.recalculate(row.dateKey)
-            count == 1
+    private suspend fun evaluate(row: DoneRecord, manualRequest: Boolean): Job {
+        pending.remove(row.id)?.cancel()
+        val input = db.withTransaction { db.plans().inputFor(row) }
+        val job = evaluations.launch(start = CoroutineStart.LAZY) {
+            if (!manualRequest && !ai.onlineEnabled()) return@launch
+            val result = ai.evaluateTask(input).sanitize(input)
+            ensureActive()
+            importMutex.withLock {
+                val changed = db.withTransaction {
+                    val old = db.doneRecords().find(row.id) ?: return@withTransaction false
+                    if (old.revision != row.revision || old.difficultyLocked || old.planItemId != row.planItemId ||
+                        db.plans().inputFor(old) != input) return@withTransaction false
+                    val independent = old.sourceFocusId == null
+                    val level = result.milestone.takeIf { old.recordMode == RecordMode.MILESTONE }
+                    val updated = old.copy(difficultyScore = result.difficulty, milestoneLevel = level ?: old.milestoneLevel,
+                        difficultySource = result.source, difficultyReason = result.reason.limitChars(40),
+                        planItemId = if (independent) result.matchedPlanItemId else old.planItemId,
+                        matchedSubstepsJson = if (independent) Json.encodeToString(result.matchedSubsteps) else old.matchedSubstepsJson,
+                        updatedAt = maxOf(old.updatedAt + 1, System.currentTimeMillis()))
+                    db.doneRecords().save(listOf(updated.copy(taskRawScore = ActionScoreEngine.taskScore(updated))))
+                    db.recalculate(row.dateKey)
+                    true
+                }
+                if (changed) recordsChanged(row.dateKey)
+            }
         }
-        if (changed) recordsChanged(row.dateKey)
+        pending[row.id] = job
+        job.invokeOnCompletion { pending.remove(row.id, job) }
+        job.start()
+        return job
     }
 
     private fun recordsChanged(day: String) {

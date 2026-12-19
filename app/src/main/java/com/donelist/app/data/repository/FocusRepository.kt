@@ -14,6 +14,9 @@ import java.time.LocalDate
 import java.time.LocalTime
 import java.time.ZoneId
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.encodeToString
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.sync.Mutex
@@ -34,6 +37,7 @@ class FocusRepository(
     private val onDataChanged: () -> Unit
 ) {
     private val analyses = CoroutineScope(scope.coroutineContext + SupervisorJob(scope.coroutineContext.job))
+    private val pending = ConcurrentHashMap<String, Job>()
     val active = store.data
     val rating = MutableStateFlow<FocusSession?>(null)
     val offerBreak = MutableStateFlow(false)
@@ -47,15 +51,18 @@ class FocusRepository(
 
     suspend fun start(
         mode: FocusMode, minutes: Int, tag: String, phase: Phase = Phase.FOCUS,
-        breakAfterFocus: Boolean = false
+        breakAfterFocus: Boolean = false, planItemId: String? = null, planMatchLocked: Boolean = false
     ) = mutex.withLock {
         if (store.current() != null) return@withLock
         require(phase == Phase.FOCUS || mode == FocusMode.COUNTDOWN && offerBreak.value)
+        val target = planItemId.takeIf { phase == Phase.FOCUS }
+        require(target == null || db.plans().item(target)?.isArchived == false) { "计划项已删除或归档" }
         val planned = if (mode == FocusMode.STOPWATCH) 0 else minutes.also { require(it in 1..240) } * 60
         val resets = if (phase == Phase.BREAK) 0 else store.pendingResets()
         val now = clock()
         val timer = ActiveFocus(UUID.randomUUID().toString(), phase, mode, tag.trim(), planned,
             0, now.elapsed, now.wall, now.boot, true, 0, resets, now.wall,
+            planItemId = target, planMatchLocked = phase == Phase.FOCUS && (target != null || planMatchLocked),
             breakAfterFocus = mode == FocusMode.COUNTDOWN && (phase == Phase.BREAK || breakAfterFocus))
         store.save(timer)
         offerBreak.value = false
@@ -125,7 +132,8 @@ class FocusRepository(
     }
 
     suspend fun addManualSession(
-        endDate: LocalDate, startTime: LocalTime, endTime: LocalTime, tag: String, reflection: String = ""
+        endDate: LocalDate, startTime: LocalTime, endTime: LocalTime, tag: String, reflection: String = "",
+        planItemId: String? = null, planMatchLocked: Boolean = false
     ): FocusSession = mutex.withLock {
         val now = clock().wall
         val zone = ZoneId.systemDefault()
@@ -138,9 +146,12 @@ class FocusRepository(
         val row = FocusSession(dateKey = endDate.toString(), mode = FocusMode.COUNTDOWN,
             tag = tag.trim(), plannedSeconds = seconds, actualSeconds = seconds,
             startedAt = start, endedAt = end, updatedAt = now, source = FocusSource.MANUAL,
-            reflection = reflection)
+            reflection = reflection, planItemId = planItemId, planMatchLocked = planItemId != null || planMatchLocked)
         val online = reflection.isNotBlank() && ai.onlineEnabled()
-        val saved = db.withTransaction { initialAnalysis(row, online) }
+        val saved = db.withTransaction {
+            require(planItemId == null || db.plans().item(planItemId)?.isArchived == false) { "计划项已删除或归档" }
+            initialAnalysis(row, online)
+        }
         publish(saved)
         saved
     }
@@ -165,7 +176,7 @@ class FocusRepository(
             else -> ExtractionStatus.DONE
         }
         val result = if (status == ExtractionStatus.NONE) null
-            else OfflineAiEngine.analyzeFocusReflection(row.analysisInput())
+            else OfflineAiEngine.analyzeFocusReflection(db.plans().inputFor(row))
         return applyAnalysis(row.copy(extractionStatus = status), result, DifficultySource.AI_OFFLINE)
     }
 
@@ -173,7 +184,9 @@ class FocusRepository(
     private suspend fun applyAnalysis(
         row: FocusSession, result: FocusAnalysisResult?, source: DifficultySource
     ): FocusSession {
-        val session = if (row.intensityLocked) row else row.copy(
+        val linked = row.copy(planItemId = if (row.planMatchLocked) row.planItemId else result?.matchedPlanItemId,
+            matchedSubstepsJson = Json.encodeToString(result?.matchedSubsteps.orEmpty()))
+        val session = if (row.intensityLocked) linked else linked.copy(
             aiIntensity = result?.intensity ?: 1.0, aiIntensityReason = result?.intensityReason.orEmpty())
         val records = db.doneRecords()
         records.deleteUneditedExtractions(session.id)
@@ -185,6 +198,7 @@ class FocusRepository(
                     recordMode = RecordMode.MILESTONE, milestoneLevel = item.milestoneLevel,
                     difficultyScore = item.difficulty, difficultySource = source, difficultyReason = item.reason,
                     completedAt = session.endedAt, updatedAt = session.updatedAt, tag = session.tag,
+                    planItemId = session.planItemId, matchedSubstepsJson = session.matchedSubstepsJson,
                     sourceFocusId = session.id, isAiExtracted = true, userEdited = false)
                 task.copy(taskRawScore = ActionScoreEngine.taskScore(task))
             }
@@ -200,34 +214,70 @@ class FocusRepository(
         return scored
     }
 
-    private fun publish(saved: FocusSession) {
+    private suspend fun publish(saved: FocusSession) {
+        pending.remove(saved.id)?.cancel()
         changed(saved.dateKey)
         if (saved.extractionStatus != ExtractionStatus.PENDING) return
-        analyses.launch {
+        val input = db.withTransaction { db.plans().inputFor(saved) }
+        val job = analyses.launch(start = CoroutineStart.LAZY) {
             try {
-                val result = ai.analyzeOnline(saved.analysisInput())
+                val result = ai.analyzeOnline(input).sanitize(input)
                 ensureActive()
-                // Waiting for the gate is cancellable: an import can cancel and join us while holding it.
                 mutex.withLock {
                     val updated = db.withTransaction {
-                        val current = db.focusSessions().find(saved.id) ?: return@withTransaction false
-                        if (current.revision != saved.revision || current.extractionStatus != ExtractionStatus.PENDING)
-                            return@withTransaction false
+                        val current = currentPending(saved) ?: return@withTransaction false
                         val row = current.copy(updatedAt = nextUpdate(current), extractionStatus = ExtractionStatus.DONE)
-                        applyAnalysis(row, result, DifficultySource.AI_ONLINE)
+                        if (db.plans().inputFor(current) != input) db.focusSessions().save(listOf(row))
+                        else applyAnalysis(row, result, DifficultySource.AI_ONLINE)
                         true
                     }
                     if (updated) changed(saved.dateKey)
                 }
             } catch (e: CancellationException) {
+                // Import may already hold the gate while joining us. Never wait on it in cleanup.
+                withContext(NonCancellable) {
+                    db.withTransaction { currentPending(saved)?.let {
+                        db.focusSessions().save(listOf(it.copy(extractionStatus = ExtractionStatus.DONE)))
+                    } }
+                }
                 throw e
             } catch (_: Exception) {
                 ensureActive()
                 mutex.withLock {
-                    if (db.focusSessions().failAnalysis(saved.id, saved.revision, clock().wall) == 1) onDataChanged()
+                    val updated = db.withTransaction {
+                        val current = currentPending(saved) ?: return@withTransaction false
+                        val status = if (db.plans().inputFor(current) == input) ExtractionStatus.FAILED else ExtractionStatus.DONE
+                        db.focusSessions().save(listOf(current.copy(extractionStatus = status, updatedAt = nextUpdate(current))))
+                        true
+                    }
+                    if (updated) onDataChanged()
                 }
             }
         }
+        pending[saved.id] = job
+        job.invokeOnCompletion { pending.remove(saved.id, job) }
+        job.start()
+    }
+
+    private suspend fun currentPending(saved: FocusSession) = db.focusSessions().find(saved.id)?.takeIf {
+        it.revision == saved.revision && it.extractionStatus == ExtractionStatus.PENDING &&
+            it.planMatchLocked == saved.planMatchLocked && it.planItemId == saved.planItemId
+    }
+
+    suspend fun bindPlanItem(sessionId: String, planItemId: String?) = mutex.withLock {
+        val row = db.withTransaction {
+            val old = requireNotNull(db.focusSessions().find(sessionId))
+            require(planItemId == null || db.plans().item(planItemId) != null) { "计划项已删除" }
+            val updated = old.copy(planItemId = planItemId, planMatchLocked = true, matchedSubstepsJson = "[]",
+                revision = old.revision + 1, updatedAt = nextUpdate(old),
+                extractionStatus = if (old.extractionStatus == ExtractionStatus.PENDING) ExtractionStatus.DONE else old.extractionStatus)
+            db.focusSessions().save(listOf(updated))
+            db.doneRecords().rebind(sessionId, planItemId, updated.updatedAt)
+            updated
+        }
+        pending.remove(sessionId)?.cancel()
+        if (rating.value?.id == sessionId) rating.value = row
+        changed(row.dateKey)
     }
 
     suspend fun retryAnalysis(sessionId: String): Boolean = mutex.withLock {
@@ -252,6 +302,7 @@ class FocusRepository(
             saveScored(old.copy(flowState = state ?: old.flowState, aiIntensity = intensity, aiIntensityReason = "手动调整", intensityLocked = true,
                 revision = old.revision + 1, extractionStatus = status, updatedAt = nextUpdate(old)))
         } ?: return@withLock false
+        pending.remove(sessionId)?.cancel()
         changed(saved.dateKey)
         true
     }
@@ -279,6 +330,7 @@ class FocusRepository(
             db.recalculate(row.dateKey)
             row.dateKey
         }
+        if (state == null) pending.remove(id)?.cancel()
         if (rating.value?.id == id) rating.value = null
         if (day != null) changed(day)
     }

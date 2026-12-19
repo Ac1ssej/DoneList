@@ -29,7 +29,8 @@ class AppContainer(private val context: Context) {
         .addMigrations(MIGRATION_1_2, MIGRATION_2_3).build()
     val preferences = UserPreferencesStore(context)
     val activeFocus = ActiveFocusStore(context)
-    private val ai = HybridAiRouter(preferences::current)
+    val deepSeek = com.donelist.app.data.ai.DeepSeekAiClient(preferences::current)
+    private val ai = HybridAiRouter(preferences::current, deepSeek)
     private val summaries = RealtimeSummaryCoordinator(database, ai, scope, ::onDataChanged)
     private val imports = BackupImportCoordinator(
         focusActive = { activeFocus.current() != null },
