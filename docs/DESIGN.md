@@ -1,456 +1,320 @@
-# DoneList 详细技术与产品设计文档（DESIGN.md）
+# DoneList v2.0 详细技术与产品设计文档（DESIGN.md）
 
-> **状态**：已定稿（已完整吸纳程序员 Astra high 阶段 1 只读审核全部 P0 及重要细节意见）  
-> **基准需求**：根目录 [REQUIREMENTS.md](../REQUIREMENTS.md) 及阶段 0 用户确认结论  
-> **开发基线约束**：本文档为后续编码、分阶段验收与双路全局验收的唯一基线；严禁擅自扩充未约定功能或引入多余抽象。
-
----
-
-## 1. 产品定位与功能边界
-
-### 1.1 核心定位
-- **产品名称**：`DoneList`（应用展示名：`DoneList`，正式版包名永久锁定：`com.donelist.app`；Debug 构建使用 `applicationIdSuffix = ".debug"` 避免与正式版签名冲突）。
-- **形态**：Android 原生手机应用，面向长期习惯、学习与科研推进的**纯粹已完成记录工具（DoneList）**。
-- **硬性边界（绝对不做）**：
-  - 不做待办清单（To-Do List）、不做任务截止日期（DDL）催促、不做“未完成标红”焦虑机制。
-  - **专注记录流**与 **DoneList 完成事项流**彻底独立存储，互不污染、不强制互相转化；在计算当日行动力与生成每日总结时两者联合读取分析。
-
-### 1.2 已确认功能范围（A1–A7 + B1–B6）
-| 编号 | 模块 | 核心行为 |
-| :--- | :--- | :--- |
-| **A1** | 纯粹 DoneList 随手记 | 长期习惯快捷打卡 + 临时成就随手记；支持三种记录形态：`QUANTIFIABLE`（量化型）、`MILESTONE`（科研/阶段推进型）、`DURATION`（纯时长型）；支持当日增删改与时间戳记录 |
-| **A2** | 长期习惯与多日回顾 | 月历行动力热力图 + 选中日期明细（完成事项 + 当日专注汇总 + 历史总结）+ 按习惯项目查看长期投入趋势 |
-| **A3** | 非线性有界行动力引擎 | 三类任务统一量纲 + 同习惯同日合并防拆分刷分 + 专注时间利用率耦合 + 0~100 指数饱和有界评分；支持点击展开透明构成拆解；难度支持 AI 初评与用户 1 秒手动微调/锁定 |
-| **A4** | 成长地图 | 基于「累计活跃天数 + 累计行动力」点亮 10 站探索地标（并支持无限轮次延伸），搭配月历热力图与成长页近 16 周热力图 |
-| **A5** | 实时联动 AI 每日总结 | **在线 DeepSeek API 为主力 + 内置纯离线轻引擎无缝兜底**；联合分析当日 DoneList 与专注效率；每次完成/修改任务或结束专注后按日期独立防抖自动刷新；用户手动编辑后自动锁定保护不覆盖 |
-| **A6 / B1** | 独立专注计时器 | 支持倒计时（15/25/45/60m 预设 + 自定义）、番茄节奏（专注+休息）、正计时心流模式；开始/暂停/继续/一键重置；前台服务保活 + 持久化防杀恢复 + 到点立即幂等入库与声音震动提醒；结束后可选 1 秒心流自评更新效率 |
-| **A7** | 跨版本备份与无缝继承 | 锁定包名与 Release 签名连续性 + Room 显式版本迁移；版本化标准 JSON 导出/导入（支持完整覆盖与智能合并，默认脱敏不含 API Key）；同日变更防抖覆盖的近 7 日自动滚动本地快照 |
-| **B2** | 微习惯最低底线（可选） | 习惯配置中的可选空白项，**默认关闭（`null`）**；仅在用户显式填写时启用达标点亮反馈 |
-| **B3** | 费曼一句话微复盘 | 记录事项时完全可选的“一句话收获/卡点”字段，参与 AI 总结生成，并可在回顾页按时间线浏览 |
-| **B4** | 弹性连续与缓冲盾 | 核心展示累计活跃天数，避免断签焦虑；按时间顺序逐日模拟，每满 7 个活跃日获 1 枚缓冲盾（上限 3 枚），单日缺席自动消耗 1 枚保护连续（最多连保 1 天，今天未结束不提前扣盾） |
-| **B5** | 间隔时光回顾 | 在回顾页与成长页轻量展示“7 天前 / 30 天前的今天完成了什么” |
-| **B6** | Android 桌面微件 | Glance 极简微件，直接读取持久化数据展示今日行动力、完成数与实时总结摘要，数据变更时主动刷新，点击直达随手记入口 |
+> **版本与状态**：`v2.0.0`（`versionCode = 2`）**已定稿**（已完整吸纳程序员 Astra high 只读审核全部 6 项 🔴 阻塞性风险、6 项 🟠 重要细节与 3 项 🟡 建议）  
+> **演进基线**：基于已发布的 `v1.0.0`（Tag `v1.0.0` / commit `b5f5c5d`）全面重构升级；**强制保障 `v1.0.0` 本地数据库与 JSON 备份 100% 无损继承**。  
+> **开发基线约束**：本文档为 v2.0 编码、分阶段验收与双路全局验收的唯一基线；严禁擅自扩充未约定功能或引入多余抽象。
 
 ---
 
-## 2. 本机环境与技术栈选型
+## 1. v2.0 产品范式升级与变更总览
 
-### 2.1 本机已验证构建环境与工具链基线
-- **Android SDK**：`E:\androi`（已核实包含 `platforms/android-34`、`build-tools/34.0.0`、`platform-tools/adb`、`android-sdk-license`）
-- **JDK（命令行构建）**：OpenJDK `21.0.8`（`D:\Pycharm\PyCharm 2025.2.4\jbr`）
-- **严格对齐官方兼容矩阵的工具链版本**：
-  - Gradle：`8.10.2`（在 Kotlin 2.1.0 官方支持的 8.10.x 范围内，兼容 JDK 21）
-  - Android Gradle Plugin (AGP)：`8.7.2`（严格符合 Kotlin 2.1.0 官方兼容上限）
-  - Kotlin：`2.1.0`
-  - 必配编译插件：`org.jetbrains.kotlin.plugin.compose` (`2.1.0`)、`org.jetbrains.kotlin.plugin.serialization` (`2.1.0`)、`com.google.devtools.ksp` (`2.1.0-1.0.29`)
-  - SDK 版本：`compileSdk = 34`、`targetSdk = 34`、`minSdk = 29`
-  - 编译目标：Java `sourceCompatibility/targetCompatibility = JavaVersion.VERSION_17`，Kotlin `jvmTarget = JvmTarget.JVM_17`
-
-### 2.2 核心依赖清单（克制、零臃肿）
-- **UI**：Jetpack Compose BOM `2025.01.01`（Material 3、Material Icons Extended、Animation、Foundation）、Navigation Compose `2.8.5`
-- **架构与异步**：Lifecycle ViewModel Compose `2.8.7`、Kotlinx Coroutines Android `1.9.0`
-- **本地存储与序列化**：Room `2.7.0`（完整支持 Kotlin 2.1 + KSP；含 `room-runtime`、`room-ktx`、`room-compiler`）、DataStore Preferences `1.1.1`、Kotlinx Serialization JSON `1.7.3`
-- **网络**：OkHttp `4.12.0`（直接请求 DeepSeek / OpenAI 兼容 HTTP 接口，不引入 Retrofit/Gson）
-- **桌面微件**：Jetpack Glance AppWidget `1.1.1`
-- **依赖注入**：**轻量手动依赖容器 `AppContainer`**（挂于 `DoneListApplication`），不引入 Hilt/Dagger。
-- **测试**：JUnit 4、`kotlinx-coroutines-test`、`androidx.room:room-testing`、Robolectric `4.14.1`（用于 JVM 侧运行真实 Room 内存数据库事务与迁移测试，确保无需真机即可在 CI/本机验证数据库事务与回滚）。
-
-### 2.3 本地构建脚本与签名连续性约定
-- 根目录提供 `scripts/build.ps1`：自动检测 `E:\androi`（写入/校验 `local.properties`）及 JDK 21（优先 `JAVA_HOME` 若为 17/21，缺省自动探测 `D:\Pycharm\PyCharm 2025.2.4\jbr`），支持 `-Task test` / `-Task assembleDebug` / `-Task assembleRelease`。
-- **Release 签名连续性**：
-  - `app/build.gradle.kts` 从本地未入库的 `keystore.properties`（或环境变量）读取签名配置；
-  - 首版发布时生成一套固定本地 Keystore（存放在项目外安全目录，**严禁提交进 Git**）并记录 SHA-256 证书指纹于 Release Notes；
-  - 若 `assembleRelease` 未检测到配置好的 Keystore，显式报错或仅产出未签名包，**禁止静默重新生成随机替代签名发布**，确保未来迭代版可稳定覆盖安装继承旧数据；
-  - 每次正式发布递增 `versionCode`。
+### 1.1 核心定位与边界
+- **应用标识**：展示名 `DoneList`，正式版包名永久锁定 `com.donelist.app`（Debug 版 `com.donelist.app.debug`），沿用本机固定发布签名证书（`E:\.donelist-signing\donelist-release.jks`），支持在手机上直接覆盖安装 `v1.0.0` 保留全部数据。
+- **绝对边界**：纯粹 DoneList（不做待办清单、无 DDL 催促、无未完成焦虑）。
+- **v2.0 八大核心升级**：
+  1. **废弃繁琐三类任务表单**，转为 **“专注（或补录专注）→ 自然语言心得感受 → AI 自动分析专注强度 + 自动提取已完成事项”** 为主轴；今日页保留**极简一栏「随手记」**（一句话做了什么 + 可选标签）及「改记为补录专注」快捷入口；
+  2. **合并倒计时与番茄钟**：专注模式精简为 **`倒计时`** 与 **`正计时`** 两项，倒计时内置可选「结束后提示休息（默认 5 分钟）」开关；正计时全程清晰展示 **满 1 分钟计入阈值** 提示；
+  3. **专注标签智能记忆与快捷填写** + **自定义补录专注时间**（支持过去日期、1~480 分钟时长、起止时刻与心得）；
+  4. **彻底根治多段专注顺序搞反 Bug**：DAO 查询按 `started_at ASC, ended_at ASC, id ASC`（Done 按 `completed_at ASC, id ASC`），送入 AI 与离线总结均附带精确序号与 `HH:mm–HH:mm` 时段；
+  5. **5 套高级主题配色主界面一键切换**（浅/深双模式 + 320ms 平滑色彩渐变）+ **克制流畅的物理微动效体系**；
+  6. **全新独立全屏「自由探索 · 分支成长地图」**：**共 16 座地标（13 座常规含起点 + 3 座成就秘境彩蛋）、12 枚探索星印**、3 条自由分支汇合终站、手动点亮仪式与具象化现实成就换算；
+  7. **日 / 周 / 月平均行动力仪表与「动量加速（最高 1.50x）」**：按时间顺序逐日累积加速成长值，未来低分不影响历史已得倍率；
+  8. **全新极简高级矢量应用图标（Adaptive Icon + Android 13+ Monochrome）**。
 
 ---
 
-## 3. 工程目录与分层架构
+## 2. 本机环境与工具链基线
 
-采用清晰的 **单模块 Clean-Lite MVVM** 结构（包根：`com.donelist.app`）：
+严格维持 `v1.0.0` 已验证通过的稳定构建矩阵：
+- **Android SDK**：`E:\androi`（`compileSdk = 34`, `targetSdk = 34`, `minSdk = 29`）
+- **JDK**：OpenJDK `21.0.8`（`D:\Pycharm\PyCharm 2025.2.4\jbr`），`JavaVersion.VERSION_17` / `JvmTarget.JVM_17`
+- **Gradle / 插件**：Gradle `8.10.2`、AGP `8.7.2`、Kotlin `2.1.0`、Compose Compiler `2.1.0`、Serialization `2.1.0`、KSP `2.1.0-1.0.29`、Room `2.7.0`、Compose BOM `2025.01.01`、Navigation `2.8.5`、DataStore `1.1.1`、OkHttp `4.12.0`、Glance `1.1.1`
+- **版本升级**：`app/build.gradle.kts` 中 `versionCode = 2`、`versionName = "2.0.0"`；保持 `android:allowBackup="false"`。
 
-```text
-app/src/main/java/com/donelist/app/
-├── DoneListApplication.kt          # Application + AppContainer 持有 + 启动微件刷新
-├── MainActivity.kt                 # 单 Activity + Edge-to-Edge + DeepLink 路由
-├── di/
-│   └── AppContainer.kt             # 手动依赖组装（DB, Repos, Engines, AI, Backup, FocusState）
-├── data/
-│   ├── local/
-│   │   ├── DoneListDatabase.kt     # Room Database (version = 1, exportSchema = true)
-│   │   ├── Converters.kt           # 枚举类型转换器
-│   │   ├── entity/                 # 5 张数据库实体
-│   │   ├── dao/                    # 对应 DAO 接口（含条件更新与统计列局部更新）
-│   │   └── prefs/
-│   │       ├── UserPreferencesStore.kt  # DataStore（主题/AI/专注/备份状态）
-│   │       └── ActiveFocusStore.kt      # DataStore（活动专注会话持久化与进程恢复）
-│   ├── ai/
-│   │   ├── AiEngine.kt             # 统一接口：evaluateTask & generateDailySummary
-│   │   ├── DeepSeekAiClient.kt     # OkHttp 调用 DeepSeek / OpenAI 兼容接口
-│   │   ├── OfflineAiEngine.kt      # 纯离线中文语义难度评估 + 统计洞察总结引擎
-│   │   └── HybridAiRouter.kt       # 在线优先 + 超时/断网/无Key自动无缝降级
-│   ├── backup/
-│   │   ├── BackupModels.kt         # 版本化 JSON 备份契约 (backupSchemaVersion = 1)
-│   │   ├── BackupSchemaMigrator.kt # 旧版本备份包逐级迁移器
-│   │   ├── BackupValidator.kt      # 严格格式/类型/枚举/日期/数值/引用校验器
-│   │   └── BackupRepository.kt     # 事务级导出/导入/紧急前置快照/近7日滚动原子快照
-│   └── repository/
-│       ├── DoneRepository.kt       # 习惯、Done记录、条件回填、统计事务重算协调
-│       └── FocusRepository.kt      # 独立专注幂等入库、心流更新与统计事务重算
-├── domain/
-│   ├── model/                      # 枚举与领域值对象
-│   ├── engine/
-│   │   ├── ActionScoreConfig.kt    # 行动力超参数与 SCORE_RULES_VERSION = 1
-│   │   ├── ActionScoreEngine.kt    # 纯函数：同习惯日合并、专注效率、0~100饱和行动力及拆解
-│   │   ├── StreakEngine.kt         # 累计天数 + 按时间顺序逐日模拟缓冲盾与弹性连续
-│   │   ├── GrowthMapEngine.kt      # 成长值与 10 站地标里程碑解锁计算
-│   │   └── RealtimeSummaryCoordinator.kt # 按 dateKey 独立 2s 防抖 + 指纹幂等 + 手写保护
-├── service/
-│   ├── FocusTimerService.kt        # 前台服务：elapsedRealtime校准、AlarmManager唤醒、幂等结算
-│   └── FocusAlarmReceiver.kt       # 锁屏休眠到点唤醒接收器
-├── widget/
-│   ├── DoneListWidget.kt           # Glance 极简桌面微件（读取持久化数据）
-│   └── DoneListWidgetReceiver.kt
-└── ui/
-    ├── theme/                      # 浅/深极简色板、Typography (Tabular数字)、Shape
-    ├── navigation/                 # 4 Tab 底部导航 + 二级页面路由
-    ├── today/                      # 今日页
-    ├── review/                     # 回顾页（三段切换：按日历 / 按项目趋势 / 复盘金句）
-    ├── focus/                      # 专注页（极简环形计时器 + 1秒心流自评 + 独立专注流水）
-    ├── growth/                     # 成长页（Canvas成长地图 + 近16周热力图 + 间隔时光回顾）
-    └── settings/                   # 设置与数据页（DeepSeek配置测试 + 习惯管理 + 备份导入导出/快照）
+---
+
+## 3. 数据库演进与双路无损迁移（Room `v1 → v2` + DataStore）
+
+### 3.1 迁移铁律
+- `DoneListDatabase` 升级为 **`version = 2`**, `exportSchema = true`（导出 `app/schemas/com.donelist.app.data.local.DoneListDatabase/2.json` 并纳入 Git，完整保留 `1.json` 供迁移单测验证）。
+- **严禁使用 `fallbackToDestructiveMigration()`**；在 `AppContainer` 中通过 `.addMigrations(MIGRATION_1_2)` 注册显式迁移。
+- 保留 `habits` 表以完整兼容 v1.0.0 历史数据与回归查询；v2 新增数据默认走统一标签体系，不再强迫创建习惯模板。
+
+### 3.2 `MIGRATION_1_2` 精确 SQL 与 Room 注解契约
+
+> **强约束**：所有新增非空列在 Entity 上必须声明匹配的 `@ColumnInfo(defaultValue = ...)`，与 `MIGRATION_1_2` SQL 中的 `DEFAULT` 字面量逐字一致（字符串加单引号，布尔值用 `0`/`1`）。
+
+#### 1. `focus_sessions` 新增列与数据归一化
+| 列名 | SQL 定义与默认值 | `@ColumnInfo(defaultValue)` | 语义 |
+| :--- | :--- | :--- | :--- |
+| `reflection` | `TEXT NOT NULL DEFAULT ''` | `""` | 本段专注心得感受 |
+| `ai_intensity` | `REAL NOT NULL DEFAULT 1.0` | `"1.0"` | AI/手动强度系数 $I \in [0.65, 1.35]$ |
+| `ai_intensity_reason` | `TEXT NOT NULL DEFAULT ''` | `""` | 强度短评（≤40 Unicode code points） |
+| `intensity_locked` | `INTEGER NOT NULL DEFAULT 0` | `"0"` | 用户手动调整强度后为 `1`，阻止异步 AI 覆盖 |
+| `source` | `TEXT NOT NULL DEFAULT 'TIMER'` | `"TIMER"` | `TIMER` / `MANUAL` |
+| `extraction_status` | `TEXT NOT NULL DEFAULT 'NONE'` | `"NONE"` | `NONE` / `PENDING` / `DONE` / `FAILED` |
+| `revision` | `INTEGER NOT NULL DEFAULT 1` | `"1"` | 乐观并发修订号（改心得/标签/手动强度均 `+1`） |
+
+- **历史模式归一化**：`MIGRATION_1_2` 执行 `UPDATE focus_sessions SET mode = 'COUNTDOWN' WHERE mode = 'POMODORO'`；`FocusMode` 枚举精简为 `COUNTDOWN`、`STOPWATCH`（或仅在迁移层统一归一化为 `COUNTDOWN`）。
+
+#### 2. `done_records` 新增列与标签回填
+| 列名 | SQL 定义与默认值 | `@ColumnInfo(defaultValue)` | 语义 |
+| :--- | :--- | :--- | :--- |
+| `tag` | `TEXT NOT NULL DEFAULT ''` | `""` | 统一标签 |
+| `source_focus_id` | `TEXT DEFAULT NULL` | 无需（可空） | 提取来源专注段 UUID（新增索引 `idx_done_source_focus`） |
+| `is_ai_extracted` | `INTEGER NOT NULL DEFAULT 0` | `"0"` | 是否 AI 自动提取 |
+| `user_edited` | `INTEGER NOT NULL DEFAULT 0` | `"0"` | 用户手动编辑后置 `1`，保护不被二次提取覆盖 |
+
+- **历史标签回填 SQL**（覆盖含已归档习惯，查不到回退 `''` 绝不写 `NULL`）：
+  ```sql
+  UPDATE done_records
+  SET tag = COALESCE((SELECT h.name FROM habits h WHERE h.id = done_records.habit_id), '')
+  WHERE habit_id IS NOT NULL;
+  CREATE INDEX IF NOT EXISTS idx_done_source_focus ON done_records(source_focus_id);
+  ```
+- **索引保留**：完整保留现有 `idx_done_date`、`idx_done_habit_date`、`idx_focus_date`，新增 `idx_done_source_focus`。
+- **记录形态兼容**：`RecordMode` 保持 `QUANTIFIABLE` / `MILESTONE` / `DURATION`；v2 自动提取项与极简一栏随手记统一落盘为 `RecordMode.MILESTONE`（`quantity = null`，携带 `milestoneLevel` 与 `difficultyScore`）。
+- **历史统计完整保留**：`MIGRATION_1_2` **不改动** `daily_summaries` 的任何既有得分、效率或 `score_rules_version = 1`。
+
+#### 3. 新增表 6：`unlocked_landmarks`（分支成长地图手动点亮档案）
+```sql
+CREATE TABLE IF NOT EXISTS unlocked_landmarks (
+    node_id TEXT NOT NULL PRIMARY KEY,
+    unlocked_at INTEGER NOT NULL,
+    xp_snapshot INTEGER NOT NULL,
+    focus_minutes_snapshot INTEGER NOT NULL,
+    cost_stamps INTEGER NOT NULL
+);
 ```
 
----
-
-## 4. 数据库与持久化设计（数据安全基石）
-
-### 4.1 通用规范
-- 所有流水与配置表主键采用 `UUID.randomUUID().toString()`；日期分区键 `date_key` 统一使用本地时区 ISO 格式 `YYYY-MM-DD`。
-- Room 开启 `exportSchema = true`（导出 Schema JSON 至 `app/schemas/` 并纳入 Git），后续结构演进必须编写显式 `Migration`，**严禁在生产配置中使用 `fallbackToDestructiveMigration()`**。
-- **统一事务边界**：Done 增删改、专注幂等入库/心流自评更新、AI 难度条件回填与对应 `date_key` 的统计重算必须在**同一 Room `@Transaction` / `withTransaction`** 内完成；所有网络请求严格放在事务之外；统计重算仅执行局部列更新（`action_score`, `task_raw_total`, `focus_total_minutes`, `focus_efficiency`, `focus_base_score`, `done_count`, `score_rules_version`, `updated_at`），**严禁覆盖总结正文及手写锁定列**。
-- **Android Auto Backup 密钥隔离**：`AndroidManifest.xml` 显式配置 `android:allowBackup="false"`（由应用内可控 JSON 脱敏备份替代系统静默云备份），彻底避免 API Key 被系统静默备份外泄。
-
-### 4.2 数据表结构（`schemaVersion = 1`）
-
-#### 表 1：`habits`（长期习惯 / 常驻项目）
-| 字段 | 类型 | 约束 / 说明 |
-| :--- | :--- | :--- |
-| `id` | `TEXT` | PK (UUID) |
-| `name` | `TEXT` | 非空 |
-| `category` | `TEXT` | 分类标签（科研/编程/学习/阅读/运动/生活） |
-| `record_mode` | `TEXT` | `QUANTIFIABLE` / `MILESTONE` / `DURATION` |
-| `unit_label` | `TEXT` | 单位名（量化如“题”“页”，时长默认“分钟”，阶段可空） |
-| `reference_quantity` | `REAL` | 标准单日基准量 $Q_{\text{ref}}$（须 $>0$，量化默认 `1.0`，时长默认 `60.0`） |
-| `default_difficulty` | `REAL` | 默认难度系数 $D \in [0.6, 2.0]$，默认 `1.0` |
-| `difficulty_locked` | `INTEGER` | `Boolean`，`1` 表示用户手动锁定 |
-| `difficulty_reason` | `TEXT` | AI 评测或用户备注的难度依据 |
-| `min_baseline_quantity` | `REAL` | **可空（B2）**，默认 `NULL`（不启用微习惯底线）；填值时需 $>0$ |
-| `accent_color_key` | `TEXT` | 预设强调色键（`emerald`/`amber`/`slate`/`indigo`/`terracotta`） |
-| `sort_order` | `INTEGER` | 排序权重 |
-| `is_archived` | `INTEGER` | `Boolean`，归档而非物理删除 |
-| `created_at` | `INTEGER` | Epoch ms |
-| `updated_at` | `INTEGER` | Epoch ms |
-
-#### 表 2：`done_records`（每日已完成事项流）
-| 字段 | 类型 | 约束 / 说明 |
-| :--- | :--- | :--- |
-| `id` | `TEXT` | PK (UUID) |
-| `date_key` | `TEXT` | 索引 `idx_done_date` |
-| `habit_id` | `TEXT` | 可空，联合索引 `idx_done_habit_date (habit_id, date_key)` |
-| `title` | `TEXT` | 非空 |
-| `detail_note` | `TEXT` | 进展详述，默认空串 |
-| `feynman_reflection` | `TEXT` | **B3 费曼一句话微复盘**（可选，默认空串） |
-| `record_mode` | `TEXT` | `QUANTIFIABLE` / `MILESTONE` / `DURATION` |
-| `quantity` | `REAL` | 可空（量化/时长型须 $>0$） |
-| `unit_label` | `TEXT` | 单位快照 |
-| `reference_quantity_snapshot` | `REAL` | 基准量快照（防止改习惯破坏历史分） |
-| `milestone_level` | `TEXT` | 可空，`EXPLORE` / `HALFWAY` / `KEY_NODE` / `BREAKTHROUGH` |
-| `difficulty_score` | `REAL` | 生效难度 $D_i \in [0.6, 2.0]$ |
-| `difficulty_locked` | `INTEGER` | `Boolean`，用户手动修改或习惯锁定时为 `1`，阻止异步 AI 覆盖 |
-| `difficulty_source` | `TEXT` | `AI_ONLINE` / `AI_OFFLINE` / `HABIT_DEFAULT` / `USER_MANUAL` |
-| `difficulty_reason` | `TEXT` | 简短评判依据（≤40字） |
-| `task_raw_score` | `REAL` | 单条独立有效产出快照 $S_i$ |
-| `revision` | `INTEGER` | 乐观并发修订号（初始 `1`，每次用户编辑 `+1`，供 AI 条件回填校验） |
-| `completed_at` | `INTEGER` | Epoch ms |
-| `updated_at` | `INTEGER` | Epoch ms |
-
-#### 表 3：`focus_sessions`（独立专注记录流）
-| 字段 | 类型 | 约束 / 说明 |
-| :--- | :--- | :--- |
-| `id` | `TEXT` | PK (固定会话 UUID，确保到点结算幂等) |
-| `date_key` | `TEXT` | 索引 `idx_focus_date`，按**实际结束/到期时刻**本地日期归属 |
-| `mode` | `TEXT` | `COUNTDOWN` / `POMODORO` / `STOPWATCH` |
-| `tag` | `TEXT` | 可选专注标签，默认空串 |
-| `planned_seconds` | `INTEGER` | 计划秒数（正计时为 `0`；倒计时/番茄须 $>0$） |
-| `actual_seconds` | `INTEGER` | 实际有效专注秒数（仅保存 $\ge 60$ 秒；倒计时/番茄不得大于 `planned_seconds`） |
-| `pause_count` | `INTEGER` | 中途暂停次数（$\ge 0$） |
-| `reset_count` | `INTEGER` | 本轮前主动点击重置放弃的累计次数（$\ge 0$） |
-| `flow_state` | `TEXT` | `HIGH_FLOW` / `STEADY` / `DISTRACTED`（到时默认 `STEADY`） |
-| `efficiency_factor` | `REAL` | 本次效率系数 $e_j \in [0.70, 1.20]$ 快照 |
-| `started_at` | `INTEGER` | Epoch ms |
-| `ended_at` | `INTEGER` | Epoch ms（实际结束/到期时刻） |
-| `updated_at` | `INTEGER` | Epoch ms（供心流更新与导入合并冲突裁决） |
-
-#### 表 4：`daily_summaries`（每日行动力快照 + 实时联动 AI 总结）
-| 字段 | 类型 | 约束 / 说明 |
-| :--- | :--- | :--- |
-| `date_key` | `TEXT` | PK (`YYYY-MM-DD`) |
-| `score_rules_version` | `INTEGER` | 评分规则版本号（当前 `1`，用于标识历史得分口径） |
-| `action_score` | `INTEGER` | 当日最终行动力 `0..100` |
-| `task_raw_total` | `REAL` | 当日任务有效产出总分 |
-| `focus_total_seconds` | `INTEGER` | 当日有效专注总秒数（展示时再换算分钟，避免多次取整误差） |
-| `focus_efficiency` | `REAL` | 当日加权时间利用率 $E_{\text{focus}} \in [0.75, 1.20]$（无专注为 `1.00`） |
-| `focus_base_score` | `REAL` | 当日专注基础投入分 $S_{\text{focus}}$ |
-| `done_count` | `INTEGER` | 当日完成条数 |
-| `summary_text` | `TEXT` | 当前展示的每日总结正文 |
-| `summary_source` | `TEXT` | `AI_ONLINE` / `AI_OFFLINE` / `USER_EDITED` / `EMPTY` |
-| `is_user_locked` | `INTEGER` | `Boolean`，用户手写保存后为 `1`，全流程防覆盖 |
-| `pending_ai_suggestion` | `TEXT` | 可空，手写锁定期间新 AI 建议暂存于此 |
-| `last_record_fingerprint` | `TEXT` | 最近一次**成功提交**总结对应的完整输入指纹（SHA-256 前 16 字节十六进制） |
-| `updated_at` | `INTEGER` | Epoch ms |
-
-#### 表 5：`streak_shield_logs`（B4 缓冲盾使用日志）
-| 字段 | 类型 | 约束 / 说明 |
-| :--- | :--- | :--- |
-| `date_key` | `TEXT` | PK (`YYYY-MM-DD`，被保护的缺席日) |
-| `auto_applied` | `INTEGER` | `Boolean` |
-| `created_at` | `INTEGER` | Epoch ms |
-
-### 4.3 DataStore 用户配置（`UserPreferences`）
-- `themeMode`: `SYSTEM`（默认） / `LIGHT` / `DARK`
-- `aiMode`: `ONLINE_WITH_FALLBACK`（默认） / `OFFLINE_ONLY`
-- `aiBaseUrl`: 默认 `https://api.deepseek.com`
-- `aiModel`: 默认 **`deepseek-flash`**（符合当前 DeepSeek 官方推荐；保留用户自定义输入框，支持自由填写 `deepseek-chat`、`deepseek-reasoner` 或其他 OpenAI 兼容模型）
-- `aiApiKey`: 本地保存的用户 Key（**严禁写入任何备份 JSON、自动快照或日志**）
-- `defaultFocusMinutes`: 默认 `25`
-- `pomodoroBreakMinutes`: 默认 `5`
-- `focusSoundEnabled`: 默认 `true`
-- `focusVibrateEnabled`: 默认 `true`
-- `lastAutoBackupDate`: 最近一次自动快照日期键
-
----
-
-## 5. 核心算法与业务引擎设计
-
-### 5.1 非线性有界行动力引擎（`ActionScoreEngine`）
-
-所有参数集中定义于 `ActionScoreConfig`（`SCORE_RULES_VERSION = 1`），纯函数、无副作用、全浮点运算并防御非有限数（`NaN`/`Infinity`）：
-
-```kotlin
-object ActionScoreConfig {
-    const val SCORE_RULES_VERSION = 1
-    const val TASK_UNIT_WEIGHT = 20.0
-    const val DIFFICULTY_MIN = 0.6
-    const val DIFFICULTY_MAX = 2.0
-
-    // 量化型/时长型饱和曲线：r=1 时精确等于 1.0，上限 1.65
-    const val QUANT_CAP = 1.65
-    val QUANT_DECAY_K = kotlin.math.ln(1.65 / 0.65) // ≈ 0.9315582
-    const val DEFAULT_DURATION_REF_MINUTES = 60.0
-
-    // 阶段推进型四档系数
-    const val MILESTONE_EXPLORE = 0.45
-    const val MILESTONE_HALFWAY = 0.80
-    const val MILESTONE_KEY_NODE = 1.15
-    const val MILESTONE_BREAKTHROUGH = 1.50
-
-    // 专注效率与基础投入（全按秒数与浮点运算）
-    const val MIN_VALID_FOCUS_SECONDS = 60
-    const val EFFICIENCY_MIN = 0.70
-    const val EFFICIENCY_MAX = 1.20
-    const val DAILY_EFFICIENCY_MIN = 0.75
-    const val DAILY_EFFICIENCY_MAX = 1.20
-    const val FOCUS_BASE_CAP = 30.0
-    const val FOCUS_BASE_TAU_SECONDS = 7200.0 // 120 分钟
-
-    // 当日总行动力有界饱和映射 (0..100)
-    const val DAILY_SCORE_MAX = 100.0
-    const val DAILY_SCORE_TAU = 85.0
-}
+#### 4. 新增表 7：`hidden_tags`（隐藏的快捷推荐标签）
+```sql
+CREATE TABLE IF NOT EXISTS hidden_tags (
+    tag TEXT NOT NULL PRIMARY KEY,
+    hidden_at INTEGER NOT NULL
+);
 ```
 
-#### 计算规则与防拆分刷分机制
-1. **单条展示产出分 $S_i$**（用于列表展示与非合并条目计分）：
-   - 先对输入值消毒：非有限数或 $\le 0$ 视为 `0.0`，`difficulty` 钳位至 `[0.6, 2.0]`。
-   - `QUANTIFIABLE` / `DURATION`：$r = \max(0.0, Q / \max(0.01, Q_{\text{ref}}))$，$M_i = 1.65 \cdot (1 - e^{-K \cdot r})$
-   - `MILESTONE`：按档位取 `0.45 / 0.80 / 1.15 / 1.50`
-   - $S_i = 20.0 \cdot D_i \cdot M_i$
-2. **当日任务总分 $S_{\text{tasks}}$（防拆分刷分聚合规则）**：
-   - 对于同一 `date_key` 下、具有相同非空 `habit_id` 且同为 `QUANTIFIABLE` 或同为 `DURATION` 的多条记录，**按 `(habit_id, record_mode)` 合并为一组**：
-     - 累计有效标准化量比 $R_g = \sum_{i \in g} \frac{Q_i}{\max(0.01, Q_{\text{ref}, i})}$；
-     - 按量比加权平均难度 $\bar{D}_g = \frac{\sum_{i \in g} D_i \cdot (Q_i / Q_{\text{ref}, i})}{R_g}$；
-     - 该习惯当日合并贡献 $S_g = 20.0 \cdot \bar{D}_g \cdot 1.65 \cdot (1 - e^{-K \cdot R_g})$（因此一天把 2 题拆成 2 条 1 题记录，与一次记 2 题得分完全一致！）。
-   - 对于临时记录（`habit_id == null`）以及 `MILESTONE` 阶段推进型记录，按条累加 $S_i$。
-   - $S_{\text{tasks}} = \sum_g S_g + \sum_{\text{other}} S_i$。
-3. **单次专注效率 $e_j$（浮点运算、防除零）**：
-   - 仅统计 `actualSeconds >= 60` 的有效会话（`< 60` 秒不入库、不计分）；
-   - `effectiveActual = if (mode == STOPWATCH) actualSeconds else min(actualSeconds, plannedSeconds)`；
-   - 完成率 $c_j = 1.0$（正计时或 `plannedSeconds <= 0`）或 `(effectiveActual.toDouble() / plannedSeconds.toDouble()).coerceIn(0.0, 1.0)`；
-   - 稳定性惩罚 $p_j = (1.0 - 0.03 \cdot \text{pauseCount} - 0.05 \cdot \text{resetCount}).\text{coerceIn}(0.80, 1.0)$；
-   - 心流系数 $f_j \in \{0.85, 1.00, 1.15\}$；
-   - $e_j = (f_j \cdot (0.75 + 0.25 \cdot c_j) \cdot p_j).\text{coerceIn}(0.70, 1.20)$。
-4. **当日时间利用率 $E_{\text{focus}}$ 与专注基础分 $S_{\text{focus}}$**：
-   - 设 $T_{\text{total}} = \sum_j \text{effectiveActual}_j$（秒）。若 $T_{\text{total}} \le 0$：$E_{\text{focus}} = 1.00$（中性不惩罚），$S_{\text{focus}} = 0.0$；
-   - 否则：
-     $$T_{\text{eff}} = \sum_j \text{effectiveActual}_j \cdot e_j, \quad E_{\text{focus}} = \left(\frac{T_{\text{eff}}}{T_{\text{total}}}\right).\text{coerceIn}(0.75, 1.20), \quad S_{\text{focus}} = 30.0 \cdot \left(1 - e^{-\frac{T_{\text{eff}}}{7200.0}}\right)$$
-5. **当日最终行动力（`0..100`）**：
-   - 若当日 `doneRecords.isEmpty()` 且 `validFocusSessions.isEmpty()`：直接返回 `0`；
-   - 否则：
-     $$A_{\text{raw}} = S_{\text{tasks}} \cdot E_{\text{focus}} + S_{\text{focus}}, \qquad \text{ActionScore} = \text{round}\!\left(100.0 \cdot \left(1 - e^{-\frac{A_{\text{raw}}}{85.0}}\right)\right).\text{coerceIn}(0, 100)$$
-   - **明确设计意图**：当某日**仅专注、未记录 Done 事项**时，$A_{\text{raw}} = S_{\text{focus}} < 30$，当日行动力理论封顶约 `30` 分——既肯定时间投入，又避免只挂计时器不产出成果拿高分。
-   - **历史分数稳定规则**：修改习惯模板或未来调整规则配置，**绝不自动批量改写历史日期的已存记录快照**；仅在某日自身的原始流水发生增删改、专注自评更新、AI 回填或数据导入合并时，针对受影响的 `date_key` 重算统计。
-
-### 5.2 双模 AI 引擎（DeepSeek 主力 + 离线轻引擎无缝兜底）
-
-#### 5.2.1 接口协议（`DeepSeekAiClient`）
-- 端点：`{aiBaseUrl.trimEnd('/')}/chat/completions`（默认 `https://api.deepseek.com/chat/completions`）
-- 默认模型：`deepseek-flash`（允许用户自由修改为任意兼容模型名）
-- 超时控制：连接 5s、读取 12s；单次失败不重试风暴，直接降级至 `OfflineAiEngine`。
-- 连通性测试：设置页提供「测试连接」按钮，发 `max_tokens=16` 探针请求，返回明确状态（成功及毫秒耗时 / 401 Key 无效 / 402 余额不足 / 404 模型或端点错误 / 网络超时）。
-
-#### 5.2.2 能力 A：任务难度异步评测（条件更新防竞态）
-- **交互与落盘流程**：
-  1. 用户保存记录时，**同步在 Room 事务内**完成：使用习惯锁定难度或 `OfflineAiEngine` 瞬时初评（`<10ms`）写入 `done_records`（`revision = 1`，若用户手动调过难度或习惯锁定则 `difficulty_locked = true`）并同事务重算当日统计；
-  2. 仅当 `aiMode == ONLINE_WITH_FALLBACK`、已配 `apiKey` 且 `difficulty_locked == false` 时，在事务外后台发起 `DeepSeekAiClient.evaluateTask()`（要求严格 JSON 输出：`{"difficulty": 1.45, "milestone": "KEY_NODE", "reason": "≤28字中文依据"}`），捕获异常时必须重新抛出 `CancellationException`；
-  3. 异步结果返回并完成范围钳位后，在 **Room 事务内执行条件更新**：
-     ```sql
-     UPDATE done_records
-     SET difficulty_score = :difficulty,
-         difficulty_source = :source,
-         difficulty_reason = :reason,
-         milestone_level = COALESCE(:milestone, milestone_level),
-         task_raw_score = :rawScore,
-         updated_at = :now
-     WHERE id = :id AND revision = :expectedRevision AND difficulty_locked = 0
-     ```
-     - **受影响行数 == 0**（记录已被用户编辑、已手动锁定或已删除）：直接静默丢弃旧 AI 结果，绝不覆盖新编辑、绝不复活已删记录；
-     - **受影响行数 == 1**：在同一事务内重算该 `date_key` 统计，事务提交后触发当日实时总结刷新与微件刷新。
-  4. 用户编辑记录任意字段时，`revision` 递增 `+1`；若用户手动拖动难度滑块，设置 `difficulty_locked = true`、`difficulty_source = "USER_MANUAL"`；点击「AI 重评」时显式清除锁定并携带当前最新 `revision` 发起评测。
-
-#### 5.2.3 能力 B：按 `dateKey` 独立防抖的实时联动每日总结（`RealtimeSummaryCoordinator`）
-- **并发与防抖架构**：
-  - 内部维护 `ConcurrentHashMap<String, DateJobState>`（按 `dateKey` 独立隔离，切换或补记历史日期绝不互相吞掉事件），每条记录一个单调递增的 `requestSeq: AtomicLong` 与当前 `Job`；
-  - 触发源：任意 `dateKey` 的 `done_records` 增删改、AI 难度回填成功、`focus_sessions` 入库或心流自评更新；
-  - 执行管线：取消该 `dateKey` 尚未执行的旧防抖任务 → `delay(2000L)`（手动点刷新传 `immediate = true` 跳过等待）→ 读取当日全部最新 `done_records` 与 `focus_sessions` → 计算**完整输入指纹 `fingerprint`**（覆盖实际发给 AI 的全部有效字段：按 `id` 排序的 Done 的 `title, detail_note, feynman_reflection, record_mode, quantity, unit_label, milestone_level, difficulty_score, task_raw_score` + 按 `id` 排序的 Focus 的 `mode, tag, actual_seconds, flow_state, efficiency_factor` + 当日 `actionScore`）；
-  - 若非手动强制刷新且 `fingerprint == currentSummary.lastRecordFingerprint`：直接跳过，避免浪费 Token；
-  - **空日保护**：若当日既无 Done 记录又无有效专注：
-    - 若 `is_user_locked == false`：更新为空引导态（`summary_text = ""`, `summary_source = "EMPTY"`, `pending_ai_suggestion = null`, `last_record_fingerprint = fingerprint`）；
-    - 若 `is_user_locked == true`：**完整保留用户手写正文**，仅清空过期的 `pending_ai_suggestion` 并更新指纹。
-  - **网络请求与取消安全**：在事务外调用 `HybridAiRouter.generateDailySummary(context)`；异常处理严格遵守 `if (e is CancellationException) throw e`，被新操作取消的旧请求立即中止，绝不降级离线回填脏数据！
-  - **提交前二次校验（Room 事务内）**：再次核对 `requestSeq` 仍为该 `dateKey` 最新序号，且数据库中当日实时重新计算的指纹仍等于 `expectedFingerprint`；仅更新总结相关列（不覆盖统计列）：
-    - 若 `is_user_locked == false`：写入 `summary_text`、`summary_source`、`pending_ai_suggestion = null`、`last_record_fingerprint = expectedFingerprint`；
-    - 若 `is_user_locked == true`：保持 `summary_text` 与 `is_user_locked` 绝对不变，仅将新 AI 文案写入 `pending_ai_suggestion` 与 `last_record_fingerprint = expectedFingerprint`；
-  - **用户交互契约**：
-    - 用户编辑保存总结 → `is_user_locked = true`, `summary_source = "USER_EDITED"`, `pending_ai_suggestion = null`；
-    - 用户点击「采纳新 AI 建议」→ 将 `pending_ai_suggestion` 覆写进 `summary_text`，**解除锁定（`is_user_locked = false`）** 并清空 `pending_ai_suggestion`，恢复自动实时联动；
-    - 用户在锁定态点「手动刷新」→ 重新生成建议写入 `pending_ai_suggestion` 供确认，同样不直接抹掉手写内容。
-
-### 5.3 成长地图与逐日模拟缓冲盾引擎
-
-- **活跃日定义**：某日 `done_count > 0` 或 `focus_total_seconds >= 900`（15 分钟有效专注）即记为活跃日。
-- **缓冲盾与弹性连续（`StreakEngine`，逐日时间顺序状态机）**：
-  - 输入：历史所有活跃日集合 `activeDates` + 当前本地日期 `today`；
-  - 从最早活跃日开始按日历顺序逐日推演至 **`yesterday = today.minusDays(1)`**（**绝不对尚未结束的 `today` 提前扣盾**）：
-    1. 若当日活跃：`activeCounter++`，`currentStreak++`；每当 `activeCounter % 7 == 0` 且 `shields < 3` 时，`shields++`；`consecutiveMiss = 0`；
-    2. 若当日缺席：`consecutiveMiss++`；
-       - 仅当 `consecutiveMiss == 1`、且次日（或 `today`）存在活跃记录（确认为单日夹心缺席，或昨日刚缺席且可待今日补救时仅在今日活跃后才消耗）、且 `shields > 0` 时：消耗 `shields--`，将该日记录为受保护日，`currentStreak++`；
-       - 若 `consecutiveMiss >= 2` 或无盾可用：`currentStreak = 0`（不消耗盾）。
-  - 最后检查 `today`：若 `today` 已活跃，计入 `currentStreak++` 及满 7 天获盾；若 `today` 尚未活跃，保持截至昨日的连续与盾余额不变。
-  - 状态机结果确定且幂等，导入合并后可完整重放并同步更新 `streak_shield_logs`。
-- **成长地图（`GrowthMapEngine`）**：
-  - 综合成长值：`GrowthXP = 累计总行动力 + 累计活跃天数 × 15`；
-  - 10 座地标节点：`启程营地(0)` → `晨光林径(120)` → `静溪渡口(320)` → `苔石高台(650)` → `松风驿站(1100)` → `观星山脊(1700)` → `云海栈道(2500)` → `极光观测站(3500)` → `苍穹灯塔(4800)` → `无垠星原(6500)`；超过 6500 XP 后每 +2000 XP 进阶「星途 · 第 N 环」。
-
-### 5.4 独立专注服务、进程恢复与防双响提醒（`FocusTimerService`）
-
-- **Manifest 与 Android 14 合规**：
-  - 声明权限：`INTERNET`、`VIBRATE`、`POST_NOTIFICATIONS`、`FOREGROUND_SERVICE`、`FOREGROUND_SERVICE_SPECIAL_USE`、`SCHEDULE_EXACT_ALARM`（可选引导，不强求，无授权自动降级）；
-  - `<service android:name=".service.FocusTimerService" android:exported="false" android:foregroundServiceType="specialUse">` 并配置 `<property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="focus_countdown_timer" />`；
-  - 由前台可见页面启动并立即调用 `startForeground()`；API 34+ 传入 `ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE`，API 29–33 使用无类型重载；即使用户拒绝 `POST_NOTIFICATIONS`，仍正常构建常驻通知对象传入 `startForeground()` 防止崩溃。
-- **活动状态持久化与进程恢复（`ActiveFocusStore`）**：
-  - 开始一轮专注即生成固定 `sessionId`（UUID），并持久化：`sessionId, phase(FOCUS/BREAK), mode, tag, plannedSeconds, accumulatedSeconds, anchorElapsedMs, anchorWallMs, bootCount, isRunning, pauseCount, resetCount, startedAtWallMs`；
-  - 进程被杀后重启（Application 启动或进入专注页时检查）：
-    - 比对 `Settings.Global.BOOT_COUNT`：若同一次开机，用 `SystemClock.elapsedRealtime() - anchorElapsedMs` 精准计算已过秒数；若设备曾重启，用 `System.currentTimeMillis() - anchorWallMs` 兜底估算（钳位 $\ge 0$）；
-    - 若倒计时已超过计划结束时刻，立即以**实际应到期时刻 `expectedEndWallMs`** 触发幂等结算，保证不因延迟恢复导致跨午夜归属错日或时长超出 `plannedSeconds`。
-- **锁屏休眠唤醒**：
-  - 倒计时运行期间同步通过 `AlarmManager` 注册到期唤醒广播（`canScheduleExactAlarms()` 为真时用 `setExactAndAllowWhileIdle`，否则降级为 `setAndAllowWhileIdle`），唤醒 `FocusAlarmReceiver` 触发服务结算；暂停/重置/提前结束时立即取消对应 `PendingIntent`。
-- **到点立即幂等入库（零丢记录设计）**：
-  - 倒计时归零（或用户点「提前结束并记录」且有效专注 $\ge 60$ 秒）瞬间，服务**立即**在 Room 事务中以固定 `sessionId` 执行 `INSERT OR IGNORE` 写入 `focus_sessions`（默认 `flow_state = STEADY`，`actual_seconds <= planned_seconds`，`date_key` 按实际到期时刻本地日期计算），同事务重算当日统计，清除活动会话状态并**清零 `resetCount`**，随后触发实时总结与微件刷新。
-  - UI 弹出的 1 秒心流自评条（`高效心流 / 平稳投入 / 略分散`）只执行 `UPDATE focus_sessions SET flow_state = :state, efficiency_factor = :eff, updated_at = :now WHERE id = :sessionId`，同事务重算统计并触发总结刷新。用户即使杀进程或直接划掉弹窗，该次专注记录也已安全落盘！
-- **业务语义明确**：
-  - `resetCount`：仅在当前专注轮次内主动点击「重置」放弃重来时 `+1`；暂停、继续、提前结束并记录均不增加；成功入库后清零；
-  - 番茄休息阶段（`phase == BREAK`）：仅提供倒计时休息提醒，**不计入专注时长，也不写入 `focus_sessions`**。
-- **防双响提醒机制**：
-  - 运行中通知使用低优先级静默渠道 `focus_running_channel`；
-  - 完成提醒统一由高优先级渠道 `focus_complete_channel`（或应用在前台/无通知权限时改由应用内单路径触发提示音与震动，按 `focusSoundEnabled`/`focusVibrateEnabled` 开关控制），**绝不渠道发声与手动 MediaPlayer/Vibrator 同时触发造成双响**。
-
-### 5.5 跨版本数据备份、严格校验与安全导入（`BackupRepository`）
-
-#### 1. 备份 JSON 契约（`backupSchemaVersion = 1`）
-- 顶层包含：`backupSchemaVersion`, `appPackage` (`"com.donelist.app"`), `appVersionName`, `exportedAt`, `data`（含 `habits`, `doneRecords`, `focusSessions`, `dailySummaries`, `streakShieldLogs`, `preferences`）。
-- **脱敏硬规则**：`aiApiKey` 永不写入导出 JSON 与自动快照。
-- **一致性导出**：在单一 Room 只读事务内读取全部 5 张表快照，再与非敏感偏好组装序列化，避免导出中途写入导致跨表不一致。
-
-#### 2. 严格导入校验（`BackupValidator`）
-- 导入前必须通过全量验证，任一项不通过即直接报错拒绝且**不触碰现有数据**：
-  1. 顶层 JSON 合法、`appPackage == "com.donelist.app"`、`backupSchemaVersion` 为合法整数且 $\le$ 当前支持版本（大于当前版本则友好提示“请先升级新版 App 后再导入”）；
-  2. 明确区分合法空备份（`data` 各数组为空）与缺失必需顶层键的损坏文件；
-  3. 检查所有表的重复主键、非法枚举值、无效 `YYYY-MM-DD` 日期、非有限数（`NaN`/`Infinity`）或越界数值（如负时长、$Q \le 0$、$Q_{\text{ref}} \le 0$）；
-  4. 引用完整性检查：`doneRecords` 中非空的 `habitId` 必须存在于导入的 `habits` 或（合并模式下）本机已有 `habits` 中。
-
-#### 3. 事务隔离、紧急快照与安全导入流程
-导入执行前统一经过导入互斥锁（`BackupImportCoordinator`）：
-1. **并发写拦截**：若专注计时器正在运行，提示用户先结束或重置当前专注后再导入；导入开始时取消全部在途 AI 难度回填、实时总结防抖任务与自动快照写入；
-2. **解析 → 逐级迁移（`BackupSchemaMigrator`）→ 严格校验**；
-3. **生成导入前紧急回滚快照**：写入 `filesDir/auto_backups/pre_import_<timestamp>.json`（原子落盘）；
-4. **Room 原子事务提交**：
-   - `REPLACE_ALL`（完整覆盖）：清空 5 张表 → 批量写入导入数据 → 按规则重算受影响日期统计列（保留导入中的锁定手写正文）→ 按时间顺序重放 `StreakEngine` 同步 `streak_shield_logs`；
-   - `MERGE_BY_UUID`（智能合并，UI 明确提示：物理删除的旧记录若存在于备份包中会重新补回，完全还原请选完整覆盖）：
-     - `habits` / `done_records` / `focus_sessions`：按 `id` (UUID) 合并，`updated_at` 较新者胜出；
-     - `daily_summaries`：统计数值列全部由合并后的原始流水重新计算；正文列保护规则：本地 `is_user_locked == true` 时禁止被非锁定总结覆盖；若双方均锁定则 `updated_at` 较新者保留；若本地未锁定且导入为锁定态则采纳导入锁定正文；
-     - `streak_shield_logs`：由合并后的全部历史活跃日通过 `StreakEngine` 重新逐日重放生成。
-5. **DataStore 偏好更新与密钥防泄**：Room 事务成功后再写入非敏感偏好；**若导入后的 `aiBaseUrl` 与本机原 `aiBaseUrl` 不同，强制清空本机已保存的 `aiApiKey`** 并提示用户重新填写，严防凭据发往陌生端点！最后主动刷新 Glance 桌面微件。
-
-#### 4. 自动滚动本地快照（同日防抖原子覆盖）
-- 每次有效数据写入后，后台按 5 秒防抖异步生成当日快照：先写 `auto_YYYY-MM-DD.json.tmp` → 校验非空合法 JSON → 原子替换（`renameTo` / `Files.move(..., ATOMIC_MOVE, REPLACE_EXISTING)`）为 `auto_YYYY-MM-DD.json` → 替换成功后再清理超过 7 份的历史按日快照（`pre_import_*` 独立保留最近 3 份），保证同日多次修改均受最新快照保护。
+### 3.3 DataStore 与在途专注会话兼容迁移
+- **`UserPreferencesStore`**：Json 解析开启 `ignoreUnknownKeys = true`，新增带默认值字段：
+  - `colorPalette: ColorPalette = ColorPalette.EMERALD`
+  - `countdownBreakReminder: Boolean = false`
+- **`ActiveFocusStore`（双路兼容老版本在途番茄会话）**：
+  - `ActiveFocus` 新增 `breakAfterFocus: Boolean = false`；
+  - 读取持久化 JSON 时先解析为 `JsonObject`：若检测到旧字段 `"mode": "POMODORO"`，在反序列化前原地改写为 `"mode": "COUNTDOWN"` 并补入 `"breakAfterFocus": true`（若原本缺失），完整保留 `sessionId`、`phase`（`FOCUS`/`BREAK`）、`isRunning`、`accumulatedSeconds`、`partialMs`、`anchorElapsedMs`、`anchorWallMs`、`bootCount`、`pauseCount`、`resetCount`、`startedAtWallMs`；
+  - 结束后的休息提示与开始休息校验统一判断 `timer.breakAfterFocus`（而非枚举），`start(..., phase = Phase.BREAK)` 允许 `mode == COUNTDOWN`。
 
 ---
 
-## 6. 视觉与交互设计规范（简洁、高级、一眼明了）
+## 4. 核心算法与业务引擎升级设计
 
-### 6.1 色彩与排版系统
-- **浅色主题（暖宣纸极简）**：画布 `#F7F6F2`｜卡片 `#FFFFFF`｜次级容器 `#EFECE4`｜描边 `#E5E1D8`｜主字 `#1A1D1A`｜次字 `#646B63`｜苔藓翡翠主强调 `#2D6A4F`｜暖琥珀点缀 `#C48436`。
-- **深色主题（深炭石护眼）**：画布 `#111311`｜卡片 `#1A1D1A`｜次级容器 `#232723`｜描边 `#2E332E`｜主字 `#ECEEE9`｜次字 `#959C93`｜翡翠浅绿主强调 `#57B58B`｜暖琥珀 `#DDA153`。
-- **排版**：关键数值（行动力 `0..100`、计时器、累计天数）强制 `fontFeatureSettings = "tnum"` 等宽数字；圆角 `20.dp`、充裕留白（`16~20.dp`）、细描边替代重阴影。
+### 4.1 专注与事项排序 Bug 根治（全链路正序）
+1. **DAO 查询排序修正**：
+   - `FocusSessionDao.forDay(day)`：`ORDER BY started_at ASC, ended_at ASC, id ASC`；
+   - `DoneRecordDao.forDay(day)`：`ORDER BY completed_at ASC, id ASC`；
+   - UI 展示流仍可按最新在上（`ORDER BY started_at DESC, ended_at DESC, id DESC`），并清晰标注每段起止时刻 `HH:mm – HH:mm`。
+2. **摘要输入与指纹扩展**：
+   - `FocusInput` 增加：`orderIndex: Int`（从 1 起）、`timeRange: String`（本地 `HH:mm-HH:mm`）、`reflection: String`、`aiIntensity: Double`、`source: FocusSource`；
+   - `ScoredTask` 增加：`completedTime: String`（`HH:mm`）、`tag: String`、`sourceFocusOrder: Int?`（按已排序专注列表 UUID 映射生成）；
+   - 新增字段全部纳入 `SummaryContext.payload()` 与 SHA-256 指纹计算；
+   - DeepSeek 提示词显式约束按 `orderIndex` 与 `timeRange` 时间先后顺序回顾，严禁颠倒；`OfflineAiEngine.generateDailySummary` 同步改为按正序简要串联各段专注与成果。
 
-### 6.2 页面信息架构（4 个一级 Tab）
-1. **今日（Today）**：顶部日期 + 设置入口；① 今日行动力大卡（0~100 圆弧进度 + 今日专注时长/利用率徽标，点击弹「构成拆解」Sheet）；② 实时 AI 总结卡（正文、来源徽标、刷新微光、编辑/刷新按钮、手写锁定态新建议采纳条）；③ 长期习惯一键打卡横向胶囊条；④ 今日已完成列表（时间倒序，支持编辑/删除/费曼微复盘/可选底线达标点亮）；右下角单一 `+` 按钮随时记一笔。
-2. **回顾（Review）**：顶部**三段切换**——`按日历` / `按项目趋势` / `复盘金句`。
-   - `按日历`：月历热力图（5 档翡翠深浅映射 0~100 行动力）+ 选中日明细（行动力 + 历史总结 + Done 列表 + 当日独立专注汇总）+ 轻量间隔时光回顾（7 天/30 天前）。
-   - `按项目趋势`：按习惯查看累计总量、活跃天数、近 30 天趋势图与历史记录。
-   - `复盘金句`：聚合展示含费曼一句话微复盘的成长记录时间线。
-3. **专注（Focus）**：顶部三模式切换（`倒计时` / `番茄` / `正计时`）+ 中央大字号极简环形计时器 + 预设时长（15/25/45/60m + 自定义）+ 可选标签 + 控制栏（开始/暂停、独立重置、提前结束并记录）+ 下方「今日独立专注流水与当日时间利用率」。
-4. **成长（Growth）**：累计活跃天数 / 累计总行动力 / 当前弹性连续与缓冲盾余额 + Canvas 可滑动「成长地图」10 站地标与纪念卡 + 近 16 周行动力热力图 + 间隔时光胶囊。
-5. **设置与数据（Settings）**：DeepSeek 在线 AI 配置（默认 `https://api.deepseek.com` + `deepseek-flash`，自定义模型与 Key + 连通性测试）、长期习惯管理（含 B2 可选底线开关）、数据备份（导出 JSON / 导入并选合并或覆盖 / 近 7 日自动快照列表一键恢复）、外观与专注偏好、版本与签名说明。
+### 4.2 专注心得 AI 分析引擎（强度评估 + 自动提取 Done + 并发防竞态）
+
+#### 1. `AiEngine.analyzeFocusReflection` 契约
+- 输入 `FocusReflectionInput`：`tag`, `actualSeconds`, `pauseCount`, `resetCount`, `source`, `reflection`, `timeRange`；
+- 输出 `FocusAnalysisResult`：
+  - `intensity: Double`（钳位 `[0.65, 1.35]`）
+  - `intensityReason: String`（截断 ≤ 40 Unicode code points）
+  - `extractedTasks: List<ExtractedTaskItem>`（0..3 条，每条含非空 `title` ≤30 codePoints、`detailNote`、`difficulty ∈ [0.6, 2.0]`、`milestoneLevel`、`reason` ≤40 codePoints）；
+- **DeepSeek 在线客户端**：调用 `deepseek-flash`（`response_format: json_object`, `max_tokens = 420`, 读取超时 15s），严格验证 JSON 类型与范围，异常透传 `CancellationException` 并绑定 `Call.cancel()`；
+- **纯离线兜底引擎（`OfflineAiEngine.analyzeFocusReflection`）**：
+  - 结合正负向心流关键词（正向：投入/专注/顺利/攻克/跑通/推导/高效/沉浸；负向：走神/分心/刷手机/困/卡壳很久/低效/断断续续）与文本密度给出 `intensity ∈ [0.75, 1.25]` 与短评；
+  - 按中文标点/连接词切分行动短句，过滤纯情绪句，提取 1～3 条成果短语（极短心得结合 `tag` 生成 1 条），并调用离线难度评估器赋分。
+
+#### 2. 状态机、并发防竞态与手编保护（`FocusRepository.saveReflection`）
+- **明确状态机（`ExtractionStatus`）**：
+  - 空心得（`reflection.isBlank()`）→ `NONE`；
+  - 纯离线或未配 Key，离线初评提交完毕 → 直接 `DONE`；
+  - 在线模式已提交离线初评、后台 DeepSeek 分析进行中 → `PENDING`；
+  - 在线分析成功提交 → `DONE`；
+  - 在线分析失败（网络/HTTP/格式错误）→ **完整保留已提交离线成果**，状态置 `FAILED`（UI 显示轻量重试按钮，不影响当前记录使用）；
+  - 应用启动恢复或导入恢复若发现遗留 `PENDING` → 自动收敛为 `DONE`（避免进程被杀后永久显示“分析中”）。
+- **同步离线初评 + 异步在线终评共用同一套手编保护逻辑**：
+  - 标准化去重规则：`fun normalizeTitle(s: String) = s.trim().lowercase().replace(Regex("\\s+"), " ")`；
+  - **保存心得（同步 Room 事务内，持 `importMutex`）**：
+    1. 校验原专注存在，递增 `revision = old.revision + 1`，更新 `reflection`；
+    2. 若心得为空：删除 `source_focus_id = :id AND is_ai_extracted = 1 AND user_edited = 0` 的未手编子项；设置 `extraction_status = NONE`；若 `!old.intensityLocked`，重置 `ai_intensity = 1.0`, `ai_intensity_reason = ""` 并按 `flow_state` 重算 `efficiency_factor`；
+    3. 若心得非空：先用 `OfflineAiEngine.analyzeFocusReflection` 计算初评；若 `!old.intensityLocked` 更新 `ai_intensity`、`ai_intensity_reason` 并重算 `efficiency_factor`；删除未手编旧提取项，查询该专注下保留的 `user_edited = 1` 项的标准化标题集合，跳过重复项后插入新提取项（`completedAt = session.endedAt`, `dateKey = session.dateKey`, `tag = session.tag`, `sourceFocusId = session.id`, `isAiExtracted = true`, `userEdited = false`）；状态置 `if (onlineEnabled) PENDING else DONE`；
+    4. 同事务重算当日统计（`score_rules_version = 2`），事务提交后**立即**触发 `RealtimeSummaryCoordinator`、自动滚动快照与微件刷新（不等待在线完成！）。
+  - **异步在线终评（不持有 `importMutex` 执行网络请求！）**：
+    1. 在独立的 `SupervisorJob` 协程作用域中调用 `DeepSeekAiClient.analyzeFocusReflection()`（严格透传 `CancellationException`，绝不降级离线脏写）；
+    2. 网络返回后，在 Room 事务内重新读取该 `focus_sessions`：若记录已被删除或 `current.revision != expectedRevision`，直接丢弃结果；
+    3. 否则：仅当 `!current.intensityLocked` 时更新 `ai_intensity`/`ai_intensity_reason`/`efficiency_factor`；用同一套去重与 `user_edited = 1` 保护逻辑替换未手编提取项；置 `extraction_status = DONE`；同事务重算当日统计；事务外触发总结、快照与微件刷新；
+    4. 若发生非取消异常，仅当 `revision == expectedRevision && extraction_status == PENDING` 时更新状态为 `FAILED`；
+    5. **`AppContainer.cancelPendingTasks()` 必须同步取消并等待 `focus.cancelPending()` 结束**（在 `importMutex` 持有前或通过非互斥作用域取消，彻底避免死锁与跨导入污染！）。
+- **手编保护与删除防孤儿契约**：
+  - `DoneRepository.edit` 编辑记录时，强制从数据库旧行继承 `sourceFocusId` 与 `isAiExtracted`，并在保存时**强制置 `userEdited = true`**（绝不依赖 UI 传参）；
+  - 删除某段 `focus_sessions` 时，在同一 Room 事务内：① 删除 `source_focus_id = :id AND is_ai_extracted = 1 AND user_edited = 0`；② 将 `source_focus_id = :id AND user_edited = 1` 更新为 `source_focus_id = NULL, is_ai_extracted = 0`（保留用户手编成果并转为独立 Done 记录，彻底杜绝孤儿外键）；③ 删除专注行并重算当日统计。
+
+### 4.3 行动力模型 v2.0（强度优先级 + 效率区间 + 单段防刷分）
+
+`ActionScoreConfig` 升级为 `SCORE_RULES_VERSION = 2`：
+- **效率边界扩展（严格包含 v1 区间，历史值无需截断）**：
+  - 单段 `EFFICIENCY_MIN = 0.65`, `EFFICIENCY_MAX = 1.35`（v1 为 `0.70..1.20`）；
+  - 每日 `DAILY_EFFICIENCY_MIN = 0.70`, `DAILY_EFFICIENCY_MAX = 1.35`（v1 为 `0.75..1.20`）；
+  - 单段提取饱和常量：`FOCUS_EXTRACT_CAP = 48.0`。
+- **单段专注强度来源优先级（互斥，绝不双乘！）**：
+  1. `intensityLocked == true`（用户手动调整锁定）→ 使用 `aiIntensity`；
+  2. 否则若 `reflection.isNotBlank()` 且 `extractionStatus != NONE`（已有有效心得初评或终评，即使 `aiIntensity == 1.0` 亦有效）→ 使用 `aiIntensity`；
+  3. 否则 → 使用原 `flowState` 系数（`HIGH_FLOW = 1.15`, `STEADY = 1.00`, `DISTRACTED = 0.85`）。
+- **客观稳定性 $e_{\text{obj}}$**：`source == MANUAL` 时固定 `1.00`；`source == TIMER` 时沿用 `(0.75 + 0.25 * c_j) * stability`；最终单段效率 $e_j = \text{clamp}(e_{\text{obj}} \cdot I_j,\; 0.65,\; 1.35)$。
+- **单段防拆分刷分分组顺序**：
+  1. 先剥离所有 `sourceFocusId != null` 的记录（**包含仍关联该专注的 `userEdited = true` 记录**，防改标题绕过上限），按 `(dateKey, sourceFocusId)` 分组，组内求和 $U_f = \sum S_i$ 后应用单段饱和 $48.0 \cdot (1 - e^{-U_f / 48.0})$；
+  2. 剩余 `sourceFocusId == null` 记录沿用 v1 逻辑（同日同非空 `habitId` 量化/时长型合并饱和，临时/阶段型按条累加）。
+- **当日最终行动力**：$A_{\text{raw}} = S_{\text{tasks}} \cdot E_{\text{focus}} + S_{\text{focus\_base}}$，映射为 `0..100` 饱和整数（公式结构与 v1 一致，仅 `E_focus` 范围扩大至 `[0.70, 1.35]`）。
+
+### 4.4 日 / 周 / 月平均行动力与「动量加速（`MomentumEngine`）」
+
+纯函数、按时间正序逐日计算（确定且幂等）：
+- **滚动平均仪表（基于自然日闭区间，缺失日补 `0`，分母固定 `7` / `30`）**：
+  - `todayScore`：当日行动力（`0..100`）；
+  - `weeklyAvg`：`[today - 6, today]` 共 7 天均值；
+  - `monthlyAvg`：`[today - 29, today]` 共 30 天均值；
+  - `displayHighEnergyStreak`：连续满足 `actionScore >= 60` 且活跃的天数（若今日尚未达 60，展示时允许回看截至昨日的连续天数，但**今日实际加速倍率绝不借用昨日连续奖励**）。
+- **逐日加速成长值入账（兼顾非活跃但有行动分日期，完全兼容 v1 语义）**：
+  - 遍历从最早记录日至 `today` 的每一天 $d$：
+    - 活跃日判定沿用 `StreakEngine.isActive(doneCount, focusSeconds)`（`doneCount > 0 || focusSeconds >= 900`）；
+    - 基础分：若该日活跃，基础分 = `actionScore(d) + 15`；若非活跃但 `actionScore(d) > 0`（如 1~14 分钟纯专注日），基础分 = `actionScore(d)`（绝不丢分！）；否则基础分 = `0`；
+    - 连续高能追踪：仅当日活跃且 `actionScore(d) >= 60` 时 `highStreak++`，否则（空日、低分日、缓冲盾日）`highStreak = 0`；
+    - 当日倍率 `multiplier(d)`（仅在基础分 $> 0$ 时生效）：
+      - 连续高能加成：`highStreak >= 7` → `+0.25`；`highStreak in 3..6` → `+0.15`；否则 `0.0`；
+      - 周均加成（闭区间 `[d-6, d]`）：`avg7 >= 70.0` → `+0.15`；`avg7 >= 55.0` → `+0.10`；否则 `0.0`；
+      - 月均加成（闭区间 `[d-29, d]`）：`avg30 >= 50.0` → `+0.10`；否则 `0.0`；
+      - `multiplier(d) = (1.0 + streakBonus + avg7Bonus + avg30Bonus).coerceAtMost(1.50)`；
+    - 当日入账 `dayXp(d) = round(baseXp(d) * multiplier(d))`；
+  - **语义明确**：未来任何低分/停记日绝不影响历史已计算日期的倍率与入账；若用户主动删除/修改过去记录，系统会基于真实剩余流水重新计算。
+
+### 4.5 自由探索分支成长地图、探索星印与具象换算（`GrowthMapEngine` v2.0）
+
+#### 1. 精确 16 座地标 & 12 枚探索星印（100% 严格对齐）
+- **12 枚星印累计 XP 阈值表**：`[80, 200, 360, 560, 820, 1140, 1520, 1980, 2520, 3150, 3900, 4800]`；超过 `4800 XP` 后每 `+1500 XP` 进阶「星途 · 第 N 环」（永不封顶）。
+- **全部 16 座固定地标节点（`node_id` 永不变更）**：
+  - **主干起点（2 座，共耗 1 印）**：
+    1. `camp_start`（启程营地，默认已点亮，`cost = 0`，父：`[]`）
+    2. `trail_dawn`（晨光林径，`cost = 1`，父：`[camp_start]`）
+  - **分支 A · 深研山脉（3 座，共耗 3 印）**：
+    3. `mountain_study`（迷雾书斋，`cost = 1`，父：`[trail_dawn]`）
+    4. `mountain_steps`（静思石阶，`cost = 1`，父：`[mountain_study]`）
+    5. `mountain_ridge`（观星山脊，`cost = 1`，父：`[mountain_steps]`）
+  - **分支 B · 恒心溪谷（3 座，共耗 3 印）**：
+    6. `valley_ferry`（静溪渡口，`cost = 1`，父：`[trail_dawn]`）
+    7. `valley_bridge`（苔石长桥，`cost = 1`，父：`[valley_ferry]`）
+    8. `valley_station`（松风驿站，`cost = 1`，父：`[valley_bridge]`）
+  - **分支 C · 洞察星廊（3 座，共耗 3 印）**：
+    9. `corridor_pavilion`（微光笔亭，`cost = 1`，父：`[trail_dawn]`）
+    10. `corridor_echo`（回声石窟，`cost = 1`，父：`[corridor_pavilion]`）
+    11. `corridor_aurora`（极光观测站，`cost = 1`，父：`[corridor_echo]`）
+  - **主干汇合终站（2 座，共耗 2 印；任一分支终点点亮即可进入！）**：
+    12. `summit_beacon`（苍穹灯塔，`cost = 1`，父：`[mountain_ridge, valley_station, corridor_aurora]`）
+    13. `summit_starfield`（无垠星原，`cost = 1`，父：`[summit_beacon]`）
+  - **成就秘境彩蛋（3 座，达成条件即可免费手动点亮，`cost = 0`）**：
+    14. `secret_lantern`（沉潜灯塔）：累计有效专注 `>= 600` 分钟；
+    15. `secret_monolith`（思辨石碑）：累计专注心得 + 费曼复盘总数 `>= 10` 篇；
+    16. `secret_peak`（破晓峰巅）：历史最高单日行动力 `>= 80` 分。
+- **解锁与星印超支处理规则**：
+  - 常规地标可解锁条件：`nodeId !in unlocked` 且 `parents.any { it in unlocked }` 且 `availableStamps >= 1`；
+  - 秘境地标可解锁条件：`nodeId !in unlocked` 且对应成就条件达成（消耗 0 印）；
+  - **已点亮地标永久保留，绝不因删记录或跨设备合并撤销**；`spentStamps` 永远按当前已点亮节点集合的固定成本重新统计（`unlocked.sumOf { cost(it) }`），可用余额 = `max(0, earnedStamps - spentStamps)`，超支部分由后续新赚星印自然抵消。
+
+#### 2. 具象化现实成就换算（`AchievementMetaphorEngine`）
+基于真实累计专注总分钟 `M`、总完成件数 `D`、总心得/复盘数 `R` 与前 2 个真实高频标签动态换算，支持点击切换 3 种视角（科研学习 / 人文阅读 / 耐力运动），并直接展示用户个人高频标签累计分钟数。
 
 ---
 
-## 7. 分阶段开发与验收里程碑（依赖闭合顺序）
+## 5. 专注模块、补录与快捷标签池
 
-所有编码在独立 Git Worktree 中按以下 4 阶段推进，每阶段完成后由程序员自测通过并提交，再由架构师逐阶段验收：
+### 5.1 合并倒计时与番茄 + 正计时满 1 分钟阈值提示
+- 顶部模式切换精简为 2 项：**`倒计时` / `正计时`**；
+- **倒计时**：预设 `15/25/45/60m` + 自定义 `1..240m` + 紧凑开关「结束后提示休息（X 分钟）」（绑定 `countdownBreakReminder`）；
+- **正计时**：计时环下方全程展示清晰阈值提示：
+  - 未开始：`正计时满 1 分钟后计入专注记录`
+  - 运行 `< 60s`：`还差 ${60 - elapsed} 秒计入有效专注`
+  - 运行 `>= 60s`：`已达计入阈值，可随时结束并记录`
+
+### 5.2 标签快捷池（`TagHistory`）
+- 聚合 `focus_sessions.tag` + `done_records.tag` + 未归档 `habits.name`（trim 非空），过滤 `hidden_tags`，按最近使用时间优先 + 频次排序取前 10；
+- 专注页、补录弹窗与今日随手记共用该横向快捷胶囊栏；输入时实时过滤；长按胶囊可确认隐藏（仅写 `hidden_tags`，不动历史记录）。
+
+### 5.3 自定义补录专注（`FocusRepository.addManualSession`）
+- 入口：专注页右上角 **`＋ 补录`** 及今日随手记弹窗顶部切换；
+- **精确字段与校验契约**：
+  - 固定 `source = FocusSource.MANUAL`、`mode = FocusMode.COUNTDOWN`、`plannedSeconds = actualSeconds`、`pauseCount = 0`、`resetCount = 0`；
+  - 有效时长按真实起止时刻差校验 **`60..28800` 秒（`1..480` 分钟）**（独立于实时计时器 `1..240`m 限制）；
+  - 所选日期为**结束日期**（不可大于今天，且 `endedAt <= now`）；若结束时刻早于开始时刻（跨午夜，如 `23:40 → 00:20`），开始日期自动回退一天，`dateKey` 严格按结束日期归属；
+  - `updatedAt = System.currentTimeMillis()`（避免旧时间戳在合并时落败）；
+  - 若填写心得，保存后立即同步执行离线初评与提取（`completedAt = endedAt`）并在在线模式触发后台 DeepSeek 终评。
+
+---
+
+## 6. 视觉、5 套主题色、微动效与全新应用图标
+
+### 6.1 5 套高级主题配色（主界面顶栏调色盘一键切换）
+- `EMERALD`（苔藓翡翠，默认）、`OCEAN`（深海靛青）、`TERRACOTTA`（陶土琥珀）、`WISTERIA`（暮光紫藤）、`GRAPHITE`（极简石墨），每套独立精调浅色与深色双套色板；
+- `DoneListTheme` 对核心颜色施加 `animateColorAsState(tween(320))` 平滑渐变；
+- 主界面顶栏设置图标左侧放置极简 **调色盘按钮**，弹出轻量底部面板（5 个双色预览圆点 + 跟随系统/浅色/深色），一键即时切换。
+
+### 6.2 流畅微动效规范
+- 核心数值与进度：`animateIntAsState` / `animateFloatAsState(spring(dampingRatio = 0.78f, stiffness = 260f))`；
+- 页面与卡片：NavHost 一级 Tab 切换 `fadeIn(220ms) + slideInHorizontally`；心得整理卡/拆解卡/休息卡统一 `AnimatedVisibility` + `animateContentSize()`；
+- 专注呼吸环：运行态柔和外缘呼吸光晕；
+- 独立全屏成长地图：支持单指平移 + 双指缩放（`0.75f..1.8f`）+ 一键居中按钮；手动点亮地标触发 `650ms` 路径流光蔓延 + 节点光晕涟漪 + 触觉震动（`HapticFeedbackType.LongPress`）。
+
+### 6.3 全新 Adaptive Icon 矢量图标
+- 资源：`ic_launcher_background.xml`、`ic_launcher_foreground.xml`、`ic_launcher_monochrome.xml`、`mipmap-anydpi-v26/ic_launcher.xml`、`ic_launcher_round.xml`；
+- `AndroidManifest.xml` 显式配置 `android:icon="@mipmap/ic_launcher"` 与 `android:roundIcon="@mipmap/ic_launcher_round"`；
+- 视觉：108×108dp 安全区内绘制苔藓翡翠柔角渐变底 + 暖宣纸白舒展一笔完成弧勾 + 右上角暖琥珀微光四角星。
+
+---
+
+## 7. 跨版本备份升级与严格校验（`backupSchemaVersion = 2`）
+
+- `BACKUP_SCHEMA_VERSION = 2`，`BackupData` 完整覆盖 7 张表（新增 `unlockedLandmarks`, `hiddenTags`）与扩展后的 `UserPreferences`（仍严格脱敏不含 `aiApiKey`）。
+- **`BackupSchemaMigrator.migrate(root, localHabitNames)`（JSON 树层迁移）**：
+  - `backupSchemaVersion == 1` → 先在 `JsonObject` 层逐字段补齐所有 v2 字段（包含显式 `sourceFocusId = JsonNull`、`doneRecords.tag` 从导入 `habits` + `localHabitNames` 回填、`mode == "POMODORO"` 归一化为 `"COUNTDOWN"`、补齐 `unlockedLandmarks = []` / `hiddenTags = []` / `preferences.colorPalette = "EMERALD"` / `preferences.countdownBreakReminder = false`、`backupSchemaVersion = 2`），再解码执行 `BackupValidator.checkShape` 与全量语义校验；
+  - 高于 `2` 的未知版本直接拒绝。
+- **`BackupValidator` v2 新增校验**：
+  - `focusSessions`：`efficiencyFactor ∈ [0.65, 1.35]`、`aiIntensity ∈ [0.65, 1.35]`、`aiIntensityReason ≤ 40 codePoints`、`revision > 0`、`actualSeconds <= 28800`（手动补录允许至 480 分钟）；
+  - `doneRecords`：非空 `sourceFocusId` 必须在最终有效专注集合中存在，且 `record.dateKey == session.dateKey`；
+  - `dailySummaries`：`focusEfficiency ∈ [0.70, 1.35]`；
+  - `unlockedLandmarks`：合法固定 `nodeId`、无重复主键、成本与节点定义严格匹配、快照非负、已解锁常规节点父链从 `camp_start` 可达；
+  - `hiddenTags`：trim 非空、无重复主键、`hiddenAt >= 0`。
+- **导入重算与合并边界（绝不无意改写 v1 历史得分）**：
+  - `REPLACE_ALL`：清空全部 7 表写入新数据；**保留导入中已有且统计计数一致的 `daily_summaries` 得分快照与 `score_rules_version`**，仅对缺失摘要行或计数不一致的残缺日期重建统计列（仍保护手写正文）；
+  - `MERGE_BY_UUID`：
+    - `habits` / `done_records` / `focus_sessions` 按 `id` 与 `updatedAt` 较新胜出；
+    - `unlocked_landmarks` 按 `nodeId` 合并保留 `unlockedAt` 较早者（自动确保 `camp_start` 存在）；
+    - `hidden_tags` 按 trim 后 `tag` 合并保留 `hiddenAt` 较新者；
+    - **仅对本次合并实际导致 `done_records` 或 `focus_sessions` 发生增/改/跨日迁移的 `dateKey`（含跨日冲突的新旧两日）按 v2 重算统计列**，未发生流水变动的日期完整保留原得分、原效率与原 `score_rules_version`（重复合并同一备份 100% 幂等）；
+    - 手写总结保护与 `streak_shield_logs` 重放沿用 v1 规则；
+    - 导入前 `cancelPendingTasks()` 同步取消并等待 Done 难度、Focus 心得分析、实时总结三类异步任务全部结束。
+
+---
+
+## 8. v2.0 分阶段开发与验收里程碑
+
+所有编码在独立 Git Worktree 中按以下 3 个阶段推进，每阶段完成后由程序员自测提交，架构师逐阶段验收：
 
 | 阶段 | 交付内容 | 必须通过的验收门禁 |
 | :--- | :--- | :--- |
-| **Milestone 1** | Android Gradle 工程脚手架（Gradle 8.10.2 + AGP 8.7.2 + Kotlin 2.1.0 + KSP + Room 2.7.0 + Compose BOM 2025.01.01）、`scripts/build.ps1`、Room 5 表（含 Schema 导出至 `app/schemas/`）+ DataStore + 手动 DI、**前移 `ActionScoreEngine`（含同习惯日合并防刷分）与 `StreakEngine`（逐日状态机）纯函数引擎**、完整 `BackupRepository`（严格校验 + 前置快照 + 原子事务导入 + UUID 合并重算 + 脱敏 + 防抖原子滚动快照） | 全量 JVM/Robolectric 单测通过：覆盖评分引擎全场景（量化饱和、拆分防刷分、科研推进、专注效率差、仅专注封顶、边界/非法值）、缓冲盾逐日模拟（跨月/跨年/连缺/今日不预扣）、真实 Room 事务回滚、重复导入幂等、损坏备份与悬空引用拒绝、改 `aiBaseUrl` 清 Key；`assembleDebug` 成功出包 |
-| **Milestone 2** | 双模 AI（`DeepSeekAiClient` 默认 `deepseek-flash` + `OfflineAiEngine` + `HybridAiRouter`）、条件更新难度异步回填（`revision` + `difficulty_locked`）、按 `dateKey` 独立防抖 `RealtimeSummaryCoordinator`（手写锁定全链路保护 + `CancellationException` 透传）、「今日」页面完整闭环 + 最小习惯创建与 AI 配置测试入口（保证 M2 可独立验收） | 新增并发与 AI 单测全通过：延迟返回不覆盖新编辑、删除记录后旧 AI 返回不复活、多日期并发防抖互不吞事件、手写锁定在空日/统计重算/刷新下不被覆盖、取消旧请求不触发离线脏回填；`assembleDebug` 成功 |
-| **Milestone 3** | `GrowthMapEngine`、「回顾」页面（三段切换：月历热力图 + 当日明细含独立专注汇总 / 按项目长期趋势 / 复盘金句 + 间隔时光回顾）、「成长」页面（Canvas 成长地图 10 站地标与纪念卡 + 近 16 周热力图 + 弹性连续与缓冲盾展示） | 成长地图阈值解锁与无限星途单测、历史导入后成长值与联合统计一致性单测通过；UI 完整可导航无崩溃；`assembleDebug` 成功 |
-| **Milestone 4** | `FocusTimerService` + `FocusAlarmReceiver` + `ActiveFocusStore`（前台服务 API 29–34 合规、进程被杀/重启恢复、AlarmManager 唤醒、到时立即幂等入库、1 秒心流自评更新、防双响单路径提醒、番茄休息不入流水）、「专注」页面、Glance 桌面微件（多节点主动刷新）、完整「设置与数据」页面（DeepSeek 连通测试、习惯管理、备份导出/导入与自动快照恢复、外观与专注偏好）、视觉细节精修 | 专注结算幂等/跨午夜到期归属/重置计数/番茄休息不计入单测通过；全量单测绿灯；`assembleDebug` 与配置签名后的 Release APK 均构建成功；Manifest 权限与 `allowBackup="false"` 核查通过 |
+| **v2-M1** | `versionCode = 2` / `versionName = "2.0.0"`、Room `version = 2` + `MIGRATION_1_2` + `2.json` Schema、`ActiveFocusStore` 旧 `POMODORO` 兼容、Backup `v1→v2` JSON 树迁移与严格校验（7 表全覆盖 + 仅变更日重算 + 历史分数不改写）、专注/Done 正序排序修复、`ActionScoreEngine` v2（效率新区间 + 强度优先级 + 单段防刷分）、`MomentumEngine`（日/周/月均 + 最高 `1.50x` 逐日累积）、`GrowthMapEngine` v2（精确 16 站 / 12 星印 / 3 秘境 / 超支兼容）+ `AchievementMetaphorEngine`、常用标签池与 `FocusRepository.addManualSession` | 固化真实 `v1.0.0` JSON 样本与 `1.json` Schema 测试：覆盖真实 SQLite `v1→v2` 迁移（含 `POMODORO` 归一化与归档习惯 `tag` 回填）、`ActiveFocusStore` 旧会话恢复、`v1` 备份包导入 `v2` 无损、重复合并幂等且不改写未变日历史分、`sourceFocusId` 同日引用校验、星印超支保留、`MomentumEngine` 1~14 分钟日与连高能/不借用昨日校验、`ActionScoreEngine` v2 单段防刷分与强度互斥、补录跨午夜与 480m 校验；`assembleDebug` 绿灯 |
+| **v2-M2** | 双模 AI 心得分析（`DeepSeekAiClient` & `OfflineAiEngine` `analyzeFocusReflection`）、`FocusRepository.saveReflection`（同步离线初评 + 异步在线终评 + 状态机与 `PENDING` 恢复收敛 + 标准化标题去重 + `user_edited` 强制保护 + 删专注转独立成果防孤儿 + 导入取消防死锁）、`RealtimeSummaryCoordinator` & `OfflineAiEngine` 按时间正序与 `timeRange` 严格总结 | 新增 AI 心得 JSON 解析与离线提取单测、并发改心得/删专注/重复触发不覆盖不复活单测、`DoneRepository.edit` 强制 `user_edited = true` 保护与删专注解除外键不留孤儿单测、清空心得与 `PENDING` 恢复收敛单测、导入取消心得分析防跨导入污染单测、多段专注严格正序总结单测；全量单测与 `assembleDebug` 绿灯 |
+| **v2-M3** | 5 套主题色板 + 顶栏调色盘平滑渐变切换 + 物理微动效体系、专注页重构（合并倒计时/番茄开关 + 正计时满 1 分钟全程阈值提示 + 历史快捷标签胶囊与长按隐藏 + `＋ 补录`弹窗 + 结束后心得整理卡）、今日页重构（极简一栏随手记 + 自动提取事项展示与手编编辑）、回顾页适配（按日历/按标签趋势/心得与复盘）、**全新独立全屏可平移缩放分支成长地图**（日/周/月均 + 动量加速徽标 + 星印手动点亮流光仪式 + 具象成就换算卡）、全新 Adaptive Icon 矢量图标与 Manifest 图标配置、全局视觉精修 | 扩展 Compose/Robolectric 端到端 UI 回归（涵盖顶栏换色、正计时阈值提示、补录专注、提交心得自动提取、极简一栏随手记、全屏分支成长地图手动点亮地标与秘境）；全量单测双变体 100% 通过；Debug 与未签名 Release APK 构建与 Manifest 核查通过 |
 
 ---
 
-## 8. 风险清单与验收基线
+## 9. 验收红线
 
-1. **Android 14 前台服务与通知权限**：声明 `FOREGROUND_SERVICE_SPECIAL_USE` 及 `PROPERTY_SPECIAL_USE_FGS_SUBTYPE`，区分 API 34+ 与 API 29–33 的 `startForeground()` 重载；拒绝通知权限时应用不崩溃并走应用内单路径提醒；提醒不双响。
-2. **DeepSeek 降级与密钥安全**：所有网络调用设硬超时，非 `CancellationException` 异常统一静默回落 `OfflineAiEngine`；`aiApiKey` 绝不进入任何备份、快照、日志与系统自动备份，变更 `aiBaseUrl` 自动清空旧 Key。
-3. **跨版本数据继承与签名保护**：固定 `applicationId = "com.donelist.app"`，Room 开启 Schema 导出且禁用破坏性迁移；备份包带 `backupSchemaVersion` 与严格校验器，导入前自动落盘紧急回滚快照，事务级保证数据不损坏。
+1. **老数据 100% 无损继承**：`MIGRATION_1_2` 与 Backup `v1→v2` 均经真实 v1 样本自动化验证；同包名 + 同固定 Release Keystore 保证覆盖升级零失败。
+2. **绝不产生专注倒序**：DAO、AI Payload、指纹与离线总结四层均严格按 `started_at ASC` + 显式时间段。
+3. **并发与手编零破坏**：心得分析、难度评测与实时总结全量接入 `cancelPendingTasks()`，严格透传 `CancellationException`，用户手编总结与手编提取事项全链路受保护。
