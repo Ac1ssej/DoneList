@@ -348,6 +348,16 @@ class TodayUiTest {
         runOnUiThread { shadow.receiveResult(intent, android.app.Activity.RESULT_OK, data) }
         waitFor("确认导入（2 份轨道）")
         onNodeWithText("确认导入（2 份轨道）").assertIsEnabled()
+        // A concurrent import changes the first preview. Refresh both without partially applying B.
+        runBlocking {
+            val document = com.donelist.app.data.repository.PlanJsonParser.parse(
+                java.io.File(activity.cacheDir,"A.donelist.json").readText())
+            container.plans.commit(listOf(container.plans.preview(document)))
+        }
+        select("确认导入（2 份轨道）")
+        waitFor("导入未完成，已刷新预览。请核对差异和可用空间后再确认。")
+        assertEquals(1, runBlocking { db.plans().all().size })
+        waitFor("轨道A · 更新已有轨道")
         select("确认导入（2 份轨道）")
         waitFor("A-1 · 补码A")
         assertEquals(2,runBlocking { db.plans().all().size })
@@ -377,6 +387,7 @@ class TodayUiTest {
         select("A-1 · 补码A")
         clickInDialog("B-1 · 补码B")
         waitUntil(10000) { runBlocking { db.focusSessions().find(row.id)!!.planItemId != row.planItemId } }
+        waitFor("B-1 · 补码B")
         select("B-1 · 补码B")
         clickInDialog("不挂靠")
         waitUntil(10000) { runBlocking { db.focusSessions().find(row.id)!!.planItemId == null } }

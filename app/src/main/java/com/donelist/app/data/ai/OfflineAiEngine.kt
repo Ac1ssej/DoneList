@@ -49,9 +49,10 @@ object OfflineAiEngine : AiEngine {
 
     private val positive = listOf("投入", "专注", "顺利", "攻克", "跑通", "推导", "高效", "沉浸")
     private val negative = listOf("走神", "分心", "刷手机", "困", "卡壳", "低效", "断断续续")
-    private val action = Regex("完成|跑通|推导|证明|整理|学习|复习|实现|修正|修复|攻克|解决|突破|调试|排错|验证|复现|编写|写完|写了|写出|编译|背诵|背了|读完|读了|阅读|精读|看完|看了|刷了|做了|做完|练习|训练|测试|提交|通过|优化|重构|搭建|分析|总结|复盘|梳理|修改|更新|同步|记录|计算|手算|默写|听完|听课|泛读|浏览|清理|打扫|跑步|运动|推进|学完|学了")
-    private val negativeClause = Regex("没|未能|尚未|未完成|未做|失败|不懂|不会|不能|无法|并未|没有|未证明|未通过|未解决|还未|不打算|卡在|卡住|卡点|卡壳|困难|只是提到|提及|提到|打算|计划|准备|将要|想要|明天|下次|稍后|接下来|以后|还要|待办|需要|等会|感觉|觉得|希望")
-    private val boundary = Regex("[，,、]|然后|并且|顺手|接着|以及|同时|和|并(?!未|没)|但是|但")
+    private val action = Regex("完成|跑通|推导|证明|整理|学习|复习|实现|修正|修复|攻克|解决|突破|调试|排错|验证|复现|编写|写完|写了|写出|编译|背诵|背了|读完|读了|阅读|精读|看完|看了|刷了|做了|做完|练习|训练|测试|提交|通过|优化|重构|搭建|分析|总结|复盘|梳理|修改|更新|同步|记录|计算(?!机)|手算|默写|听完|听课|泛读|浏览|清理|打扫|跑步|运动|推进|学完|学了")
+    private val futureClause = Regex("打算|计划(?!$)|准备|将要|想要|明天|下次|稍后|接下来|以后|还要|待办|需要|等会|希望")
+    private val negativeClause = Regex("没|未能|尚未|未完成|未做|失败|不懂|不会|不能|无法|并未|没有|未证明|未通过|未解决|还未|不打算|卡在|卡住|卡点|卡壳|困难|只是提到|提及|提到|感觉|觉得|${futureClause.pattern}")
+    private val boundary = Regex("[，,、]|然后|并且|顺手|接着|以及|同时|和|并(?=${action.pattern})|但是|但")
     private val intro = Regex("^(今天|这次|我|又|也|已经|独立|成功|终于|刚刚|顺利|还|继续|先|再|认真|闭卷|基本|主要|在[^，,]{1,12}下)*")
 
     private fun achievements(text: String): List<String> {
@@ -59,6 +60,7 @@ object OfflineAiEngine : AiEngine {
         for (sentence in text.split(Regex("[。；！？;!?\\n]+"))) {
             var current = ""
             var blocked = false
+            var future = false
             fun flush() {
                 if (current.isNotBlank()) results += current.removePrefix("完成了").trim()
                 current = ""
@@ -70,11 +72,14 @@ object OfflineAiEngine : AiEngine {
                 if (part.isEmpty()) return
                 val clause = part.replaceFirst(intro,"")
                 val verb = action.find(clause)
+                // A shared time marker also governs a list of actions after a comma.
+                if (part.startsWith("今天") || part.startsWith("已经") || join == "但" || join == "但是") future = false
+                if (futureClause.containsMatchIn(part)) future = true
                 val invalid = negativeClause.containsMatchIn(part)
                 val distinct = verb != null && (verb.range.first == 0 || clause.contains("了") ||
                     clause.endsWith("完成") || clause.endsWith("跑通"))
                 when {
-                    invalid -> {
+                    invalid || future -> {
                         flush()
                         blocked = true
                     }

@@ -242,6 +242,19 @@ class AiEngineTest {
         assertEquals(30, result.title.codePointCount(0, result.title.length))
     }
 
+    @Test fun offlineKeepsCourseNamesAndRespectsFutureClauses() = runBlocking {
+        suspend fun titles(text: String) = OfflineAiEngine.analyzeFocusReflection(reflection.copy(reflection = text))
+            .extractedTasks.map { it.title }
+        for (text in listOf("复习了操作系统和计算机网络", "今天学习了并查集和归并排序", "复习了线代，计算机网络和数据结构")) {
+            assertEquals(listOf(text), titles(text))
+        }
+        assertEquals(listOf("并查集练习"), titles("完成了并查集练习。"))
+        assertEquals(listOf("学习计划"), titles("完成了学习计划"))
+        assertEquals(emptyList<String>(), titles("明天复习线代，整理错题。"))
+        assertEquals(listOf("整理了笔记"), titles("没有做完实验，但整理了笔记。"))
+        assertEquals(listOf("复习了线代", "计算了矩阵的行列式"), titles("复习了线代，并计算了矩阵的行列式。"))
+    }
+
     @Test fun anchorAmbiguityLockAndStepEvidence() = runBlocking {
         val plan = PlanItemPrompt("p","LA-3","期末","数学","矩阵","线代",1.45,"",listOf("P39 补码","证明收敛性"),"")
         val both = listOf(plan,plan.copy(id = "b", code = "LA-30",title = "向量"))
