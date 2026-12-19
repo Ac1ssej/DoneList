@@ -22,6 +22,10 @@ class PlanRepository(
 ) {
     private val dao = db.plans()
 
+    val catalog = kotlinx.coroutines.flow.combine(dao.observe("0001-01-01","9999-12-31"), dao.observeItems()) { plans, items ->
+        plans to items
+    }
+
     fun week(start: String, end: String) = kotlinx.coroutines.flow.combine(
         dao.observe(start, end), dao.observeItems(), dao.sessions(start, end), dao.records(start, end)
     ) { plans, items, sessions, records ->

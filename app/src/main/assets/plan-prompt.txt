@@ -1,0 +1,47 @@
+【附加输出约定：同步生成 DoneList 伴生 JSON，不改变原 Markdown 工作流】
+
+请继续严格按我们原本的约定生成、更新和维护你的 Obsidian Markdown 计划文件，不要删改或打乱原 .md 的任何结构、表格、链接和打卡规则。
+
+在此基础上，每次新建或更新周计划 .md 时，请额外在同目录生成（或覆盖更新）一份配套文件，命名格式为：<原文件名去后缀>.donelist.json；如果当前环境无法写文件，则在同一条回复末尾额外附上一份合法 JSON 内容。
+
+生成 JSON 时遵守以下规则：
+1. 只输出合法 JSON（UTF-8，无注释、无尾逗号、不要夹杂解释文字）。
+2. sourceKey 在本对话的整个周期内必须保持固定（例如算法线固定为 "algo-training"，期末线固定为 "finals-2026-fall"），用于 DoneList 多轨合并时识别同一轨道。
+3. 每条任务的 code 必须在该轨道内稳定唯一（如 "LA-3"、"CS-4"、"ALGO-7-2"、"ALGO-P3379"），周中更新 .md 后重新导出 JSON 时复用相同 code，方便 DoneList 原地更新而不丢失历史专注记录。
+4. 粒度控制：每个 item 尽量对应 0.5h ~ 3h 的可推进模块（太大可拆成 2 条，太碎可合并）；substeps 建议提炼 2~6 条核心动作（最多 10 条）。
+5. 重点写透 difficultyContext：把 .md 里已有的考点、识别信号、隐性坑点、公式推导难度或已记录的错因/“仍不太懂”原话浓缩进去，这是 DoneList 内置 AI 计算难度与行动力的核心依据。
+6. difficultyAnchor 范围为 0.6 ~ 2.0：
+   - 0.60 ~ 0.85：低认知负荷、整理归档、听网课泛读
+   - 0.90 ~ 1.15：常规熟练度训练、基础概念复盘、一般刷题
+   - 1.20 ~ 1.50：中高难度（精读难点、手算公式/代码、模板新题、排错）
+   - 1.55 ~ 2.00：高认知攻坚（核心证明、硬核模拟/综合大题、闭卷验收突破）
+7. 字段同步规则：把 .md 中的 [x] 映射为 externalStatus: "DONE"，[ ] 映射为 "PENDING"；若有“独立/提示/题解”等状态或新卡点，写入 externalNote（无则填 ""）。
+8. 严格使用以下字段名与取值范围：
+{
+  "planSchemaVersion": 1,
+  "sourceKey": "固定轨道ID",
+  "sourceLabel": "轨道短名（如 算法·轻量版 / 期末五科）",
+  "weekStart": "YYYY-MM-DD",
+  "weekEnd": "YYYY-MM-DD",
+  "weekTheme": "本周主题（≤24字）",
+  "weeklyContext": "阶段目标、总预算、考期压力或执行原则（≤160字）",
+  "totalBudgetMinutes": 2550,
+  "items": [
+    {
+      "code": "轨道内稳定唯一编号",
+      "group": "所属科目或专题分组",
+      "title": "具体任务标题（≤32字）",
+      "tag": "短标签（用于专注快捷标签，≤10字）",
+      "priority": "MUST 或 NORMAL 或 OPTIONAL",
+      "energyLevel": "HIGH 或 MEDIUM 或 LOW",
+      "estimatedMinutes": 60,
+      "difficultyAnchor": 1.35,
+      "difficultyContext": "认知难点、考点信号与已知卡点（≤120字）",
+      "substeps": ["动作1", "动作2", "动作3"],
+      "doneCriteria": "过关/验收标准（≤80字）",
+      "suggestedWindow": "建议节奏（如 周初优先 / 周五 / 弹性安排）",
+      "externalStatus": "PENDING 或 DONE",
+      "externalNote": "独立/提示/题解或卡点备注，无则留空"
+    }
+  ]
+}

@@ -52,6 +52,8 @@ class TodayUiTest {
         quickEntryEditDeleteBreakdownAndLockedSummary()
         paletteSettingsAndStopwatchThresholds()
         manualReflectionFlowsToTodayTagsAndJournal()
+        blueprintPasteConflictsAndDiagnosticsAreVisible()
+        blueprintDocumentsTimerManualBindingAndClipboard()
     }
 
     private fun quickEntryEditDeleteBreakdownAndLockedSummary() = with(compose) {
@@ -310,5 +312,116 @@ class TodayUiTest {
             assertEquals(0, rows.getValue("secret_peak").costStamps)
             assertEquals(100L, rows.getValue("trail_dawn").xpSnapshot)
         }
+    }
+
+    private fun blueprintDocumentsTimerManualBindingAndClipboard() = with(compose) {
+        val container = (activity.application as DoneListApplication).container
+        val db = container.database
+        val today = LocalDate.now()
+        fun file(key: String): android.net.Uri {
+            val file = java.io.File(activity.cacheDir,"$key.donelist.json")
+            file.writeText("""{"planSchemaVersion":1,"sourceKey":"$key","sourceLabel":"轨道$key",
+                "weekStart":"$today","weekEnd":"$today","items":[{"code":"$key-1","title":"补码$key",
+                "tag":"计系","estimatedMinutes":45,"difficultyAnchor":1.3,"externalStatus":"DONE","substeps":["推导补码"]}]}""")
+            return android.net.Uri.fromFile(file)
+        }
+        val clip = activity.getSystemService(android.content.ClipboardManager::class.java)
+        fun copied() = clip.primaryClip!!.getItemAt(0).text.toString()
+        fun select(text: String) = onNodeWithText(text).performSemanticsAction(SemanticsActions.OnClick)
+        for (tab in listOf("蓝图","专注","回顾","成长")) onNodeWithText(tab).assertExists()
+        onNodeWithText("蓝图").performClick()
+        waitFor("导入伴生 JSON（支持多选）")
+        select("复制外部 AI 伴生提示词")
+        assertTrue("planSchemaVersion" in copied())
+        select("导入伴生 JSON（支持多选）")
+        waitFor("选择 JSON 文件（可多选）")
+        onNodeWithText("成长").assertDoesNotExist()
+        select("选择 JSON 文件（可多选）")
+        val shadow = org.robolectric.Shadows.shadowOf(activity)
+        val intent = shadow.nextStartedActivityForResult.intent
+        assertTrue(intent.getBooleanExtra(android.content.Intent.EXTRA_ALLOW_MULTIPLE,false))
+        val data = android.content.Intent().apply {
+            clipData = android.content.ClipData.newRawUri("test",file("A")).apply {
+                addItem(android.content.ClipData.Item(file("B")))
+            }
+        }
+        runOnUiThread { shadow.receiveResult(intent, android.app.Activity.RESULT_OK, data) }
+        waitFor("确认导入（2 份轨道）")
+        onNodeWithText("确认导入（2 份轨道）").assertIsEnabled()
+        select("确认导入（2 份轨道）")
+        waitFor("A-1 · 补码A")
+        assertEquals(2,runBlocking { db.plans().all().size })
+        assertTrue(runBlocking { db.focusSessions().all().none { it.planItemId != null } })
+        select("战报")
+        assertTrue("补码A" in copied() && "补码B" in copied())
+        select("A-1 · 补码A")
+        clickInDialog("复制速记行")
+        assertTrue("| 轨道A |" in copied())
+        clickInDialog("补录专注")
+        waitFor("保存补录")
+        clickInDialog("保存补录")
+        waitUntil(10000) { runBlocking { db.focusSessions().all().any { it.planItemId != null } } }
+        val row = runBlocking { db.focusSessions().all().single { it.planItemId != null } }
+        assertTrue(row.planMatchLocked && row.planItemId != null)
+        waitUntil(10000) { onAllNodesWithText("保存补录").fetchSemanticsNodes().isEmpty() }
+        select("A-1 · 补码A")
+        clickInDialog("去专注")
+        waitFor("挂靠计划项 · A-1 · 补码A")
+        onNodeWithTag("tag").assertTextContains("计系")
+        select("挂靠计划项 · A-1 · 补码A")
+        clickInDialog("不挂靠")
+        select("挂靠计划项 · 不挂靠")
+        clickInDialog("自动匹配")
+        waitFor("挂靠计划项 · 自动匹配")
+        onNode(hasScrollToIndexAction()).performScrollToNode(hasText("A-1 · 补码A"))
+        select("A-1 · 补码A")
+        clickInDialog("B-1 · 补码B")
+        waitUntil(10000) { runBlocking { db.focusSessions().find(row.id)!!.planItemId != row.planItemId } }
+        select("B-1 · 补码B")
+        clickInDialog("不挂靠")
+        waitUntil(10000) { runBlocking { db.focusSessions().find(row.id)!!.planItemId == null } }
+        onNodeWithText("蓝图").performClick()
+        waitFor("＋ 添加")
+        select("＋ 添加")
+        onNodeWithTag("planTitle").performTextInput("手算加法")
+        onNodeWithTag("tag").performTextInput("硬件")
+        clickInDialog("进阶校准")
+        onAllNodesWithText("高脑力").onLast().performScrollTo().performSemanticsAction(SemanticsActions.OnClick)
+        clickInDialog("保存任务")
+        waitUntil(10000) { runBlocking { db.plans().items().size == 3 } }
+        val added = runBlocking { db.plans().items().single { it.title == "手算加法" } }
+        assertEquals("HIGH",added.energyLevel.name)
+        assertEquals(60,added.estimatedMinutes)
+        assertTrue(added.code.startsWith("M-"))
+    }
+
+    private fun blueprintPasteConflictsAndDiagnosticsAreVisible() = with(compose) {
+        val container = (activity.application as DoneListApplication).container
+        container.deepSeek.lastCall.value = com.donelist.app.data.ai.AiCallInfo("心得",321,2,"超时")
+        waitUntil(10000) { onAllNodes(hasContentDescription("设置") and isEnabled()).fetchSemanticsNodes().isNotEmpty() }
+        onNodeWithContentDescription("设置").performClick()
+        waitFor("设置与数据")
+        waitFor("最近一次 · 心得 · 321 ms · 2 次 · 超时，已回退")
+        onNodeWithContentDescription("返回").performClick()
+        onNodeWithText("蓝图").performClick()
+        waitFor("导入")
+        onNodeWithText("导入").performClick()
+        waitFor("粘贴文本")
+        val raw = requireNotNull(javaClass.getResource("/finals.donelist.json")).readText()
+        for (i in 1..2) {
+            onNodeWithText("粘贴文本").performClick()
+            onNodeWithTag("planJson").performTextInput(raw)
+            clickInDialog("加入队列")
+            waitFor("确认导入（$i 份轨道）")
+        }
+        onNodeWithText("确认导入（2 份轨道）").assertIsNotEnabled()
+        onAllNodesWithText("移除").onFirst().performSemanticsAction(SemanticsActions.OnClick)
+        waitFor("确认导入（1 份轨道）")
+        onNodeWithText("确认导入（1 份轨道）").assertIsEnabled()
+        onNodeWithContentDescription("返回").performClick()
+        waitFor("＋ 添加")
+        onNodeWithText("今日").performClick()
+        waitFor("已完成  3")
+        Unit
     }
 }

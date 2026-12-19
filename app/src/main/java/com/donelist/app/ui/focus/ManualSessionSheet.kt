@@ -10,6 +10,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.donelist.app.ui.today.*
+import com.donelist.app.ui.blueprint.PlanChoice
 import java.time.*
 import java.time.format.DateTimeFormatter
 import java.util.Locale
@@ -20,7 +21,8 @@ private fun defaultEnd(date: LocalDate) =
 
 @Composable
 internal fun ManualSessionSheet(
-    initialDate: LocalDate, vm: TodayViewModel, initialTag: String = "", initialText: String = "", close: () -> Unit
+    initialDate: LocalDate, vm: TodayViewModel, initialTag: String = "", initialText: String = "",
+    initialPlanId: String? = null, close: () -> Unit
 ) {
     val context = LocalContext.current
     var date by rememberSaveable { mutableStateOf(initialDate) }
@@ -28,6 +30,8 @@ internal fun ManualSessionSheet(
     var start by rememberSaveable { mutableStateOf(end.minusMinutes(25)) }
     var tag by rememberSaveable { mutableStateOf(initialTag) }
     var text by rememberSaveable { mutableStateOf(initialText) }
+    var planId by rememberSaveable { mutableStateOf(initialPlanId) }
+    var locked by rememberSaveable { mutableStateOf(initialPlanId != null) }
     var custom by remember { mutableStateOf(false) }
     var saving by remember { mutableStateOf(false) }
     val previous = end < start
@@ -48,7 +52,9 @@ internal fun ManualSessionSheet(
     Sheet("补录专注", close) {
         TextButton(onClick = {
             DatePickerDialog(context, { _, year, month, day ->
-                date = LocalDate.of(year, month + 1, day)
+                val selected = LocalDate.of(year, month + 1, day)
+                if (selected != date && planId != null) { planId = null; locked = false }
+                date = selected
                 end = defaultEnd(date)
                 start = end.minusMinutes(duration.takeIf { it in 1..480 } ?: 25)
             }, date.year, date.monthValue - 1, date.dayOfMonth).apply {
@@ -70,12 +76,17 @@ internal fun ManualSessionSheet(
         Text(error ?: "共 $duration 分钟，计入 $date" + if (previous) "（跨午夜）" else "",
             style = type.labelLarge, color = if (error == null) palette.primary else palette.error)
         TagField(tag, vm) { tag = it }
+        PlanChoice(date, vm, planId, locked) { item, lock ->
+            planId = item?.id
+            locked = lock
+            if (tag.isBlank()) tag = item?.tag.orEmpty()
+        }
         ReflectionField(text) { text = it }
         Button(onClick = {
             saving = true
             vm.submit {
                 try {
-                    vm.focus.addManualSession(date, start, end, tag, text.trim())
+                    vm.focus.addManualSession(date, start, end, tag, text.trim(), planId, locked)
                     close()
                 } finally {
                     saving = false

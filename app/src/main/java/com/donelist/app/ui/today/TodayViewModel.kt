@@ -13,6 +13,8 @@ import kotlinx.coroutines.flow.*
 
 class TodayViewModel(application: Application) : AndroidViewModel(application) {
     private val container = (application as DoneListApplication).container
+    val plans = container.plans
+    val deepSeek = container.deepSeek
     val done = container.done
     val focus = container.focus
     val backup = container.backup
