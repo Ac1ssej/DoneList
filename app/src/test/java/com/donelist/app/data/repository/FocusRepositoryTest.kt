@@ -1,7 +1,7 @@
 package com.donelist.app.data.repository
 
 import android.app.Application
-import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import androidx.datastore.preferences.core.*
 import androidx.room.Room
 import com.donelist.app.data.ai.OfflineAiEngine
 import com.donelist.app.data.backup.*
@@ -186,5 +186,65 @@ class FocusRepositoryTest {
         backup.importJson(json, ImportMode.REPLACE_ALL)
         assertTrue(refreshed)
         assertTrue(backup.snapshots().single().name.startsWith("pre_import_"))
+    }
+
+    @Test fun legacyTimerJsonRestoresEveryFieldAndRunningBreakNeverScores() = runBlocking {
+        val data = PreferenceDataStoreFactory.create(scope = scope) { File(folder.root, "legacy.preferences_pb") }
+        store = ActiveFocusStore(data)
+        focus = repository()
+        for (phase in Phase.entries) {
+            data.edit { it[stringPreferencesKey("session")] = """{
+                "sessionId":"legacy","phase":"$phase","mode":"POMODORO","tag":"阅读",
+                "plannedSeconds":180,"accumulatedSeconds":80,"partialMs":245,"anchorElapsedMs":${now.elapsed},
+                "anchorWallMs":${now.wall},"bootCount":9,"isRunning":true,"pauseCount":3,"resetCount":1,
+                "startedAtWallMs":${now.wall - 80245}
+            }""" }
+            assertEquals(ActiveFocus("legacy", phase, FocusMode.COUNTDOWN, "阅读", 180, 80,
+                now.elapsed, now.wall, 9, true, 3, 1, now.wall - 80245, 245, true), store.current())
+            advance(99_755)
+            focus.recover()
+            if (phase == Phase.FOCUS) assertTrue(focus.offerBreak.value)
+            assertNull(store.current())
+        }
+        assertEquals(listOf(Phase.FOCUS, Phase.BREAK), reminders)
+        assertEquals(180, db.focusSessions().all().single().actualSeconds)
+        data.edit { it[stringPreferencesKey("settings")] = """{"defaultFocusMinutes":45,"obsolete":true}""" }
+        assertEquals(UserPreferences(defaultFocusMinutes = 45), UserPreferencesStore(data).current())
+    }
+
+    @Test fun countdownBreakUsesOptInAndRequiresAnOffer() = runBlocking {
+        assertTrue(runCatching { focus.start(FocusMode.COUNTDOWN, 5, "", Phase.BREAK) }.isFailure)
+        focus.start(FocusMode.COUNTDOWN, 1, "", breakAfterFocus = true)
+        advance(60_000)
+        focus.recover()
+        assertTrue(focus.offerBreak.value)
+        focus.start(FocusMode.COUNTDOWN, 5, "", Phase.BREAK)
+        assertEquals(Phase.BREAK, store.current()?.phase)
+    }
+
+    @Test fun manualSessionsUseEndDayAndRealElapsedTimeIncludingBothLimits() = runBlocking {
+        val date = LocalDate.parse(day)
+        suspend fun add(start: String, end: String, dateKey: LocalDate = date) =
+            focus.addManualSession(dateKey, LocalTime.parse(start), LocalTime.parse(end), " 数学 ", "推导完成")
+        val midnight = add("23:40", "00:20")
+        assertEquals(day, midnight.dateKey)
+        assertEquals(date.minusDays(1), Instant.ofEpochMilli(midnight.startedAt).atZone(ZoneId.systemDefault()).toLocalDate())
+        assertEquals(2400, midnight.actualSeconds)
+        assertEquals(2400, midnight.plannedSeconds)
+        assertEquals(now.wall, midnight.updatedAt)
+        assertEquals("数学", midnight.tag)
+        assertEquals("推导完成", midnight.reflection)
+        assertEquals(FocusMode.COUNTDOWN, midnight.mode)
+        assertEquals(FocusSource.MANUAL, midnight.source)
+        assertEquals(0, midnight.pauseCount + midnight.resetCount)
+        assertEquals(60, add("01:00", "01:01").actualSeconds)
+        assertEquals(28800, add("02:00", "10:00").actualSeconds)
+        for ((start, end) in listOf("01:00" to "01:00:59", "01:00" to "09:00:01", "23:00" to "23:59")) {
+            assertTrue(runCatching { add(start, end) }.exceptionOrNull() is IllegalArgumentException)
+        }
+        assertTrue(runCatching { add("00:00", "00:01", date.plusDays(1)) }.isFailure)
+        assertEquals(3, changes)
+        assertEquals(31260L, db.dailySummaries().all().single().focusTotalSeconds)
+        assertEquals(2, db.dailySummaries().all().single().scoreRulesVersion)
     }
 }

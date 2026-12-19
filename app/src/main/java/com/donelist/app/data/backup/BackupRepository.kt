@@ -42,19 +42,21 @@ class BackupRepository(
     val snapshotRevision = MutableStateFlow(0)
 
     suspend fun exportJson(): String = withContext(Dispatchers.IO) {
-        coordinator.mutex.withLock { snapshot() }
+        coordinator.mutex.withLock { encode(readData()) }
     }
 
-    private suspend fun snapshot(): String {
+    private suspend fun readData(): BackupData {
         val preferences = prefs.current().copy(aiApiKey = "")
-        val data = db.withTransaction {
+        return db.withTransaction {
             BackupData(db.habits().all(), db.doneRecords().all(), db.focusSessions().all(),
-                db.dailySummaries().all(), db.shieldLogs().all(), preferences)
+                db.dailySummaries().all(), db.shieldLogs().all(), preferences,
+                db.landmarks().all(), db.tags().all())
         }
-        return backupJson.encodeToString(
-            Backup(BACKUP_SCHEMA_VERSION, APP_PACKAGE, appVersionName, clock.millis(), data)
-        )
     }
+
+    private fun encode(data: BackupData) = backupJson.encodeToString(
+        Backup(BACKUP_SCHEMA_VERSION, APP_PACKAGE, appVersionName, clock.millis(), data)
+    )
 
     /** Returns true when the endpoint changed and the user must re-enter the API key. */
     suspend fun importJson(text: String, mode: ImportMode): Boolean = withContext(Dispatchers.IO) {
@@ -62,13 +64,17 @@ class BackupRepository(
             check(!coordinator.focusActive()) { "请先结束或重置当前专注后再导入" }
             coordinator.cancelPendingTasks()
             val merging = mode == ImportMode.MERGE_BY_UUID
-            val localIds = if (merging) db.habits().all().mapTo(mutableSetOf()) { it.id } else emptySet()
-            val data = BackupValidator.parse(text, localIds).data
+            val before = readData()
+            val local = before.takeIf { merging }
+            val records = local?.doneRecords.orEmpty().associateBy { it.id }
+            val sessions = local?.focusSessions.orEmpty().associateBy { it.id }
+            val data = BackupValidator.parse(text, local?.habits.orEmpty().associate { it.id to it.name },
+                sessions, records, local?.unlockedLandmarks.orEmpty().map { it.nodeId }.toSet()).data
             synchronized(this@BackupRepository) { scheduled?.cancel() }
             var stamp = clock.millis()
             while (File(directory, "pre_import_$stamp.json").exists()) stamp++
-            writeSnapshot("pre_import_$stamp.json", 3)
-            db.withTransaction { applyData(data, merging) }
+            writeSnapshot("pre_import_$stamp.json", 3, encode(before))
+            db.withTransaction { applyData(data, local, records, sessions) }
             withContext(NonCancellable) {
                 prefs.restore(data.preferences).also {
                     scheduleAutoBackup()
@@ -78,47 +84,90 @@ class BackupRepository(
         }
     }
 
-    private suspend fun applyData(data: BackupData, merging: Boolean) = with(db) {
-        val oldLogs = if (merging) shieldLogs().all() else emptyList()
+    private suspend fun applyData(
+        data: BackupData, local: BackupData?,
+        localRecords: Map<String, DoneRecord>, localFocus: Map<String, FocusSession>
+    ) = with(db) {
         shieldLogs().clear()
-        if (!merging) {
+        if (local == null) {
             dailySummaries().clear()
             focusSessions().clear()
             doneRecords().clear()
             habits().clear()
+            landmarks().clear()
+            tags().clear()
         }
-        val localHabits = habits().all().associateBy { it.id }
-        val localRecords = doneRecords().all().associateBy { it.id }
-        val localFocus = focusSessions().all().associateBy { it.id }
-        val localSummaries = dailySummaries().all().associateBy { it.dateKey }
+        val localHabits = local?.habits.orEmpty().associateBy { it.id }
         habits().save(data.habits.filter { it.updatedAt > (localHabits[it.id]?.updatedAt ?: -1) })
-        doneRecords().save(data.doneRecords.filter { it.updatedAt > (localRecords[it.id]?.updatedAt ?: -1) })
-        focusSessions().save(data.focusSessions.filter { it.updatedAt > (localFocus[it.id]?.updatedAt ?: -1) })
-        dailySummaries().save(data.dailySummaries.filter { incoming ->
-            val local = localSummaries[incoming.dateKey] ?: return@filter true
-            if (local.isUserLocked != incoming.isUserLocked) incoming.isUserLocked
-            else incoming.updatedAt > local.updatedAt
-        })
+        val changed = mutableSetOf<String>()
+        val newRecords = data.doneRecords.filter { it.updatedAt > (localRecords[it.id]?.updatedAt ?: -1) }
+        val newFocus = data.focusSessions.filter { it.updatedAt > (localFocus[it.id]?.updatedAt ?: -1) }
+        for (row in newRecords) {
+            changed += row.dateKey
+            localRecords[row.id]?.let { changed += it.dateKey }
+        }
+        for (row in newFocus) {
+            changed += row.dateKey
+            localFocus[row.id]?.let { changed += it.dateKey }
+        }
+        doneRecords().save(newRecords)
+        focusSessions().save(newFocus)
 
+        val nodes = local?.unlockedLandmarks.orEmpty().associateBy { it.nodeId }.toMutableMap()
+        for (row in data.unlockedLandmarks) {
+            val old = nodes[row.nodeId]
+            if (old == null || row.unlockedAt < old.unlockedAt) nodes[row.nodeId] = row
+        }
+        if (local != null) nodes.putIfAbsent("camp_start", UnlockedLandmark("camp_start", clock.millis(), 0, 0, 0))
+        landmarks().save(nodes.values.toList())
+        val hidden = local?.hiddenTags.orEmpty().associateBy { it.tag }
+        tags().save(data.hiddenTags.map { it.copy(tag = it.tag.trim()) }
+            .filter { it.hiddenAt > (hidden[it.tag]?.hiddenAt ?: -1) })
+
+        // Resolve text conflicts independently of statistics, including on unchanged v1 days.
+        val summaries = local?.dailySummaries.orEmpty().associateBy { it.dateKey }.toMutableMap()
+        val winners = data.dailySummaries.mapNotNull { incoming ->
+            val old = summaries[incoming.dateKey] ?: return@mapNotNull incoming
+            val wins = if (old.isUserLocked != incoming.isUserLocked) incoming.isUserLocked
+                else incoming.updatedAt > old.updatedAt
+            if (!wins) return@mapNotNull null
+            old.copy(summaryText = incoming.summaryText, summarySource = incoming.summarySource,
+                isUserLocked = incoming.isUserLocked, pendingAiSuggestion = incoming.pendingAiSuggestion,
+                lastRecordFingerprint = incoming.lastRecordFingerprint, updatedAt = incoming.updatedAt)
+        }
+        dailySummaries().save(winners)
+        winners.forEach { summaries[it.dateKey] = it }
+
+        restoreStatsAndShields(summaries, changed.takeIf { local != null },
+            data.streakShieldLogs + local?.streakShieldLogs.orEmpty())
+    }
+
+    private suspend fun restoreStatsAndShields(
+        summaries: Map<String, DailySummary>, changed: Set<String>?, logs: List<StreakShieldLog>
+    ) = with(db) {
         val records = doneRecords().all().groupBy { it.dateKey }
         val sessions = focusSessions().all().groupBy { it.dateKey }
-        val summaries = dailySummaries().all().associateBy { it.dateKey }
         val active = mutableSetOf<LocalDate>()
         for (day in summaries.keys + records.keys + sessions.keys) {
             val tasks = records[day].orEmpty()
             val focus = sessions[day].orEmpty()
+            val seconds = focus.sumOf { it.actualSeconds.toLong() }
+            if (StreakEngine.isActive(tasks.size, seconds)) active += LocalDate.parse(day)
+            val old = summaries[day]
+            if (changed != null) {
+                if (day !in changed) continue
+            } else if (old?.doneCount == tasks.size && old.focusTotalSeconds == seconds) continue
             val stats = ActionScoreEngine.calculate(tasks, focus)
-            // Preserve the winning text's timestamp so re-import cannot change conflict resolution.
-            val updatedAt = summaries[day]?.updatedAt ?: maxOf(
+            // Keep the winning text timestamp stable across repeated imports.
+            val updatedAt = old?.updatedAt ?: maxOf(
                 tasks.maxOfOrNull { it.updatedAt } ?: 0L, focus.maxOfOrNull { it.updatedAt } ?: 0L
             )
-            if (day !in summaries) dailySummaries().save(listOf(DailySummary(day, updatedAt = updatedAt)))
+            if (old == null) dailySummaries().ensure(DailySummary(day, updatedAt = updatedAt))
             dailySummaries().updateStats(day, ActionScoreConfig.SCORE_RULES_VERSION, stats.actionScore,
                 stats.taskRawTotal, stats.focusTotalSeconds, stats.focusEfficiency, stats.focusBaseScore,
                 tasks.size, updatedAt)
-            if (StreakEngine.isActive(tasks.size, stats.focusTotalSeconds)) active += LocalDate.parse(day)
         }
-        val previous = (data.streakShieldLogs + oldLogs).associateBy { it.dateKey }
+        val previous = logs.associateBy { it.dateKey }
         val streak = StreakEngine.calculate(active, LocalDate.now(clock))
         shieldLogs().save(streak.protectedDates.map {
             val key = it.toString()
@@ -151,17 +200,16 @@ class BackupRepository(
     internal suspend fun saveAutoBackup() = withContext(Dispatchers.IO) {
         coordinator.mutex.withLock {
             val day = LocalDate.now(clock).toString()
-            writeSnapshot("auto_$day.json", 7)
+            writeSnapshot("auto_$day.json", 7, encode(readData()))
             prefs.update { it.copy(lastAutoBackupDate = day) }
         }
     }
 
-    private suspend fun writeSnapshot(name: String, keep: Int) {
+    private suspend fun writeSnapshot(name: String, keep: Int, json: String) {
         directory.mkdirs()
         val temp = File(directory, "$name.tmp")
         val target = File(directory, name)
         try {
-            val json = snapshot()
             temp.outputStream().use {
                 it.write(json.toByteArray())
                 it.fd.sync()

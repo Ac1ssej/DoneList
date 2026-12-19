@@ -7,56 +7,71 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class GrowthMapEngineTest {
-    private fun map(xp: Long) = GrowthMapEngine.calculate(xp, 0)
+    private fun map(xp: Long, vararg ids: String) = GrowthMapEngine.calculate(xp, ids.toSet())
 
-    @Test fun firstStationIsLitEvenAtZeroAndNegativeInputsAreClamped() {
-        val start = map(0)
-        assertEquals(0L, start.xp)
-        assertEquals("启程营地", start.current.name)
-        assertEquals(120L, start.remaining)
-        assertEquals(0f, start.progress, 0f)
-        assertEquals(start, GrowthMapEngine.calculate(-1, -200))
-        assertEquals(map(120), GrowthMapEngine.calculate(-1, 8))
-        assertEquals(map(120), GrowthMapEngine.calculate(120, -1))
-    }
-
-    @Test fun allTenMilestonesUnlockExactlyOnTheirThresholds() {
-        val thresholds = listOf(0L, 120L, 320L, 650L, 1100L, 1700L, 2500L, 3500L, 4800L, 6500L)
-        val names = listOf("启程营地", "晨光林径", "静溪渡口", "苔石高台", "松风驿站", "观星山脊",
-            "云海栈道", "极光观测站", "苍穹灯塔", "无垠星原")
-        assertEquals(thresholds, map(0).stations.map { it.threshold })
+    @Test fun sixteenFixedStationsUseExactlyTwelveStampsWithoutAutoUnlock() {
+        val thresholds = listOf(80L, 200L, 360L, 560L, 820L, 1140L, 1520L, 1980L, 2520L, 3150L, 3900L, 4800L)
+        assertEquals(thresholds, GrowthMapEngine.thresholds)
+        assertEquals(16, GrowthMapEngine.nodes.size)
+        assertEquals(12, map(0).stations.sumOf { it.costStamps })
+        assertEquals(map(0), map(-1))
+        assertEquals(80L, map(0).remaining)
         thresholds.forEachIndexed { index, xp ->
-            val here = map(xp)
-            assertEquals(names[index], here.current.name)
-            assertEquals(index + 1, here.stations.count { it.unlocked })
-            assertTrue(here.current.commemoration.isNotBlank())
-            assertEquals(0f, here.progress, 0f)
-            if (xp > 0) {
-                val before = map(xp - 1)
-                assertEquals(names[index - 1], before.current.name)
-                assertEquals(1L, before.remaining)
-                assertEquals(xp, before.next.threshold)
-                assertFalse(before.next.unlocked)
-            }
+            assertEquals(index, map(xp - 1).earnedStamps)
+            assertEquals(1L, map(xp - 1).remaining)
+            assertEquals(index + 1, map(xp).availableStamps)
+            assertEquals("camp_start", map(xp).stations.single { it.unlocked }.nodeId)
+            assertEquals("trail_dawn", map(xp).stations.single { it.canUnlock }.nodeId)
+            assertEquals(0f, map(xp).progress, 0f)
         }
-        assertEquals(119f / 120, map(119).progress, 0.00001f)
-        assertEquals(120L, GrowthMapEngine.calculate(75, 3).xp)
     }
 
-    @Test fun starsAdvanceEveryTwoThousandWithoutMaterializingPriorRings() {
-        assertEquals(0L, map(8499).ring)
-        assertEquals(8500L, map(6500).next.threshold)
+    @Test fun anyBranchReachesBeaconThenStarfieldAndDebtNeverRevokesNodes() {
+        for (branch in listOf(listOf("mountain_study", "mountain_steps", "mountain_ridge"),
+            listOf("valley_ferry", "valley_bridge", "valley_station"),
+            listOf("corridor_pavilion", "corridor_echo", "corridor_aurora"))) {
+            val lit = mutableSetOf<String>()
+            for (id in listOf("trail_dawn") + branch + listOf("summit_beacon", "summit_starfield")) {
+                val stations = GrowthMapEngine.calculate(1140, lit).stations
+                assertTrue(stations.single { it.nodeId == id }.canUnlock)
+                if (id != "summit_starfield") assertFalse(stations.single { it.nodeId == "summit_starfield" }.canUnlock)
+                lit += id
+            }
+            val debt = GrowthMapEngine.calculate(0, lit)
+            assertEquals(7, debt.stations.count { it.unlocked })
+            assertEquals(6, debt.spentStamps)
+            assertEquals(0, GrowthMapEngine.calculate(1140, lit).availableStamps)
+            assertEquals(1, GrowthMapEngine.calculate(1520, lit).availableStamps)
+        }
+    }
+
+    @Test fun secretsAreIndependentAndFree() {
+        fun eligible(m: Long, r: Int, best: Int) = GrowthMapEngine.calculate(0, emptySet(), m, r, best)
+            .stations.filter { it.canUnlock }.map { it.nodeId }
+        assertTrue(eligible(599, 9, 79).isEmpty())
+        assertEquals(listOf("secret_lantern"), eligible(600, 9, 79))
+        assertEquals(listOf("secret_monolith"), eligible(599, 10, 79))
+        assertEquals(listOf("secret_peak"), eligible(599, 9, 80))
+        assertEquals(0, map(0, "secret_peak").spentStamps)
+    }
+
+    @Test fun ringsAdvanceEvery1500AndStayBoundedAtExtremeXp() {
+        assertEquals(0L, map(6299).ring)
         for (n in listOf(1L, 2L, 3L, 1_000_000L)) {
-            val here = map(6500 + n * 2000)
-            assertEquals("星途 · 第 ${n} 环", here.current.name)
-            assertTrue(here.stations.all { it.unlocked })
-            assertEquals(2000L, here.remaining)
+            val here = map(4800 + n * 1500)
+            assertEquals(1500L, here.remaining)
             assertEquals(n, here.ring)
-            assertEquals(0.5f, map(here.xp + 1000).progress, 0f)
+            assertEquals(0.5f, map(here.xp + 750).progress, 0f)
         }
         for (xp in 0L..15000L step 13) assertTrue(map(xp).progress in 0f..1f)
-        val large = GrowthMapEngine.calculate(Long.MAX_VALUE, Int.MAX_VALUE)
-        assertTrue(large.progress in 0f..1f && large.next.threshold > large.current.threshold)
+        assertTrue(map(Long.MAX_VALUE).progress in 0f..1f)
+    }
+
+    @Test fun equivalentsUseAllMinutesButRankOnlyRealTagsByFrequency() {
+        val result = AchievementMetaphorEngine.calculate(listOf(FocusTotals("读书", 3600, 2, 1),
+            FocusTotals("", 900, 9, 1), FocusTotals("数学", 1800, 4, 2), FocusTotals("实验", 4500, 1, 0)), 7, 3)
+        assertEquals(AchievementMetaphors(180, 7, 7, 4, 6, 3, mapOf("数学" to 30L, "读书" to 60L)), result)
+        assertEquals(listOf("数学", "读书"), result.topTagMinutes.keys.toList())
     }
 
     @Test fun heatLevelsAndCalendarAlignmentAreSharedAcrossViews() {

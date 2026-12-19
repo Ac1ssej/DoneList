@@ -1,7 +1,8 @@
 package com.donelist.app.domain.engine
 
 object ActionScoreConfig {
-    const val SCORE_RULES_VERSION = 1
+    const val SCORE_RULES_VERSION = 2
+    const val FOCUS_EXTRACT_CAP = 48.0
     const val TASK_UNIT_WEIGHT = 20.0
     const val DIFFICULTY_MIN = 0.6
     const val DIFFICULTY_MAX = 2.0
@@ -26,10 +27,10 @@ object ActionScoreConfig {
     const val COMPLETION_WEIGHT = 0.25
     const val HIGH_FLOW = 1.15
     const val DISTRACTED = 0.85
-    const val EFFICIENCY_MIN = 0.70
-    const val EFFICIENCY_MAX = 1.20
-    const val DAILY_EFFICIENCY_MIN = 0.75
-    const val DAILY_EFFICIENCY_MAX = 1.20
+    const val EFFICIENCY_MIN = 0.65
+    const val EFFICIENCY_MAX = 1.35
+    const val DAILY_EFFICIENCY_MIN = 0.70
+    const val DAILY_EFFICIENCY_MAX = 1.35
     const val FOCUS_BASE_CAP = 30.0
     const val FOCUS_BASE_TAU_SECONDS = 7200.0 // 120 分钟
 

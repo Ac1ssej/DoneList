@@ -6,6 +6,9 @@ import kotlinx.serialization.Serializable
 @Serializable enum class MilestoneLevel { EXPLORE, HALFWAY, KEY_NODE, BREAKTHROUGH }
 @Serializable enum class DifficultySource { AI_ONLINE, AI_OFFLINE, HABIT_DEFAULT, USER_MANUAL }
 @Serializable enum class FocusMode { COUNTDOWN, POMODORO, STOPWATCH }
+@Serializable enum class FocusSource { TIMER, MANUAL }
+@Serializable enum class ExtractionStatus { NONE, PENDING, DONE, FAILED }
+@Serializable enum class ColorPalette { EMERALD, OCEAN, TERRACOTTA, WISTERIA, GRAPHITE }
 @Serializable enum class FlowState { HIGH_FLOW, STEADY, DISTRACTED }
 @Serializable enum class SummarySource { AI_ONLINE, AI_OFFLINE, USER_EDITED, EMPTY }
 @Serializable enum class ThemeMode { SYSTEM, LIGHT, DARK }

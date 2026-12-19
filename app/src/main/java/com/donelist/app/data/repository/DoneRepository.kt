@@ -32,8 +32,41 @@ class DoneRepository(
         .activity(month.atDay(1).toString(), month.atEndOfMonth().toString())
         .map { HistoryStats.month(month, it) }
 
-    fun growth(today: LocalDate) = db.dailySummaries().activity("0001-01-01", today.toString())
-        .distinctUntilChanged().map { HistoryStats.growth(today, it) }.flowOn(Dispatchers.Default)
+    val recentTags = db.tags().recent()
+
+    suspend fun hideTag(tag: String) = importMutex.withLock {
+        require(tag.isNotBlank())
+        db.tags().save(listOf(HiddenTag(tag.trim(), System.currentTimeMillis())))
+        onDataChanged()
+    }
+
+    fun growth(today: LocalDate) = db.invalidationTracker.createFlow(
+        "daily_summaries", "focus_sessions", "done_records", "unlocked_landmarks"
+    ).map { db.withTransaction { growthSnapshot(today, db.landmarks().all()) } }.distinctUntilChanged().flowOn(Dispatchers.Default)
+
+    private suspend fun growthSnapshot(today: LocalDate, unlocked: List<UnlockedLandmark>): GrowthHistory = with(db.landmarks()) {
+        val day = today.toString()
+        HistoryStats.growth(today, activity(day), unlocked.mapTo(mutableSetOf()) { it.nodeId }, focusTotals(day), feynmanCount(day))
+    }
+
+    suspend fun unlockLandmark(nodeId: String): Boolean = importMutex.withLock {
+        val saved = db.withTransaction {
+            val unlocked = db.landmarks().all()
+            val history = growthSnapshot(LocalDate.now(), unlocked)
+            val node = history.map.stations.find { it.nodeId == nodeId && it.canUnlock }
+                ?: return@withTransaction false
+            val now = System.currentTimeMillis()
+            val rows = buildList {
+                if (unlocked.none { it.nodeId == "camp_start" })
+                    add(UnlockedLandmark("camp_start", now, 0, 0, 0))
+                add(UnlockedLandmark(nodeId, now, history.map.xp, history.achievements.focusMinutes, node.costStamps))
+            }
+            db.landmarks().save(rows)
+            true
+        }
+        if (saved) onDataChanged()
+        saved
+    }
 
     fun trend(id: String, today: LocalDate) = db.doneRecords().forHabit(id)
         .map { HistoryStats.trend(today, it) }.flowOn(Dispatchers.Default)

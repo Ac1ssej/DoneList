@@ -64,13 +64,40 @@ class ActionScoreEngineTest {
         val low = session.copy(flowState = FlowState.DISTRACTED, pauseCount = 10, resetCount = 3)
         val half = session.copy(actualSeconds = 900, pauseCount = 1, resetCount = 1)
         assertEquals(0.875 * 0.92, engine.efficiency(half), 1e-12)
-        assertEquals(0.70, engine.efficiency(low), 0.0)
-        assertEquals(0.75, focus(low).focusEfficiency, 0.0)
+        assertEquals(0.68, engine.efficiency(low), 1e-12)
+        assertEquals(0.70, focus(low).focusEfficiency, 0.0)
         assertEquals((1.15 * 2 + 0.875 * 0.92) / 3, focus(high, half).focusEfficiency, 1e-12)
         val good = engine.calculate(listOf(task), listOf(high))
         val bad = engine.calculate(listOf(task), listOf(low))
         assertTrue(good.actionScore > bad.actionScore)
         assertEquals(20 * 1.15 + 30 * (1 - exp(-1800 * 1.15 / 7200)), good.rawScore, 1e-12)
+    }
+
+    @Test fun lockedAndEvaluatedIntensityReplaceFlowAndManualSkipsStability() {
+        val high = session.copy(flowState = FlowState.HIGH_FLOW, aiIntensity = 0.9, reflection = "投入")
+        assertEquals(1.15, engine.efficiency(high), 0.0)
+        assertEquals(0.9, engine.efficiency(high.copy(reflection = "", intensityLocked = true)), 0.0)
+        for (status in listOf(ExtractionStatus.PENDING, ExtractionStatus.DONE, ExtractionStatus.FAILED)) {
+            val rated = high.copy(extractionStatus = status, aiIntensity = 1.0)
+            assertEquals(1.0, engine.efficiency(rated), 0.0)
+            assertEquals(1.15, engine.efficiency(rated.copy(reflection = " ")), 0.0)
+        }
+        val low = high.copy(intensityLocked = true, aiIntensity = 0.65, actualSeconds = 900, pauseCount = 10)
+        assertEquals(0.65, engine.efficiency(low), 0.0)
+        assertEquals(0.70, focus(low).focusEfficiency, 0.0)
+        val manual = low.copy(aiIntensity = 1.35, source = FocusSource.MANUAL, resetCount = 5)
+        assertEquals(1.35, engine.efficiency(manual), 0.0)
+        assertEquals(1.35, focus(manual).focusEfficiency, 1e-12)
+    }
+
+    @Test fun linkedRowsSaturateBeforeHabitGroupingIncludingEditedChildren() {
+        val linked = task.copy(sourceFocusId = "f", isAiExtracted = true)
+        val edited = linked.copy(userEdited = true, title = "改名")
+        fun capped(raw: Double) = 48 * (1 - exp(-raw / 48))
+        assertEquals(capped(40.0) + 20, total(linked, edited, task), 1e-10)
+        assertEquals(2 * capped(20.0), total(linked, edited.copy(dateKey = "2026-02-02")), 1e-10)
+        assertEquals(2 * capped(20.0), total(linked, edited.copy(sourceFocusId = "g")), 1e-10)
+        assertEquals(48.0, total(*Array(200) { edited }), 1e-10)
     }
 
     @Test fun hugeFocusCapsAtThirtyEvenWithMoreThanIntMaxSeconds() {

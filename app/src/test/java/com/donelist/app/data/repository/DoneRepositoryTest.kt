@@ -10,6 +10,7 @@ import com.donelist.app.domain.engine.*
 import com.donelist.app.domain.model.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.serialization.encodeToString
 import org.junit.*
@@ -273,8 +274,63 @@ class DoneRepositoryTest {
                 context.copy(actionScore = 99), context.copy(activeDays = 5), context.copy(sevenDayAverage = 99.0)
             )
         variants.forEach { assertNotEquals(hash, summaries.fingerprint(it)) }
-        val backup = Backup(1, APP_PACKAGE, "1.0.0", 1, BackupData(emptyList(), listOf(saved()),
+        val backup = Backup(BACKUP_SCHEMA_VERSION, APP_PACKAGE, "2.0.0", 1, BackupData(emptyList(), listOf(saved()),
             listOf(focus), listOf(summary()), emptyList(), UserPreferences()))
         assertEquals(backup, BackupValidator.parse(backupJson.encodeToString(backup)))
+    }
+
+    @Test fun chronologicalQueriesUseStableTiesAndTagsCombineAllSources() = runBlocking {
+        val session = FocusSession("c", day, FocusMode.STOPWATCH, " 数学 ", 0, 60, startedAt = 2, endedAt = 80)
+        db.focusSessions().save(listOf(session, session.copy(id = "b", startedAt = 1, endedAt = 90),
+            session.copy(id = "a", endedAt = 100), session.copy(id = "d", tag = "阅读")))
+        assertEquals(listOf("b", "c", "d", "a"), db.focusSessions().forDay(day).map { it.id })
+        val done = task.copy(id = "a", completedAt = 100, tag = "实验")
+        db.doneRecords().save(listOf(done, done.copy(id = "b", completedAt = 90, tag = "\t数学　"),
+            done.copy(id = "c", completedAt = 90, tag = "阅读")))
+        assertEquals(listOf("b", "c", "a"), db.doneRecords().forDay(day).map { it.id })
+        val habit = Habit(name = "写作", category = "学习", recordMode = RecordMode.MILESTONE, createdAt = 110)
+        db.habits().save(listOf(habit, habit.copy(id = "h", name = "归档", isArchived = true),
+            habit.copy(id = "blank", name = "\t　")))
+        assertEquals(listOf("写作", "数学", "实验", "阅读"), repo.recentTags.first())
+        repo.hideTag(" 数学 ")
+        assertEquals(listOf("写作", "实验", "阅读"), repo.recentTags.first())
+        assertEquals(" 数学 ", db.focusSessions().find("c")?.tag)
+        db.habits().save((1..12).map { habit.copy(id = "h$it", name = "新$it", updatedAt = 200L + it) })
+        assertEquals((12 downTo 3).map { "新$it" }, repo.recentTags.first())
+    }
+
+    @Test fun unlockChecksFreshBalancesAndSecretsInsideTransaction() = runBlocking {
+        assertFalse(repo.unlockLandmark("trail_dawn"))
+        assertFalse(repo.unlockLandmark("secret_peak"))
+        db.dailySummaries().save(listOf(DailySummary(day, actionScore = 80, doneCount = 1, updatedAt = 1)))
+        assertFalse(repo.unlockLandmark("mountain_study"))
+        val results = List(2) { async { repo.unlockLandmark("trail_dawn") } }.awaitAll()
+        assertEquals(1, results.count { it })
+        assertFalse(repo.unlockLandmark("mountain_study"))
+        assertTrue(repo.unlockLandmark("secret_peak"))
+        val saved = db.landmarks().all()
+        assertEquals(setOf("camp_start", "trail_dawn", "secret_peak"), saved.map { it.nodeId }.toSet())
+        assertEquals(95L, saved.single { it.nodeId == "trail_dawn" }.xpSnapshot)
+        db.dailySummaries().clear()
+        assertEquals(0, repo.growth(java.time.LocalDate.now()).first().map.availableStamps)
+        assertEquals(saved, db.landmarks().all())
+    }
+
+    @Test fun realFocusAndFeynmanRowsDriveSecretSnapshotsAndTagMinutes() = runBlocking {
+        val session = FocusSession("a", day, FocusMode.STOPWATCH, " 研究 ", 0, 18000,
+            startedAt = 0, endedAt = 18000000, reflection = "推导")
+        db.focusSessions().save(listOf(session, session.copy(id = "b", tag = "研究", reflection = "\n")))
+        db.doneRecords().save((1..9).map { task.copy(id = it.toString(), feynmanReflection = "思考$it") })
+        db.recalculate(day)
+        val history = repo.growth(java.time.LocalDate.parse(day)).first()
+        assertEquals(10, history.achievements.reflections)
+        assertEquals(9, history.achievements.doneCount)
+        assertEquals(mapOf("研究" to 600L), history.achievements.topTagMinutes)
+        assertTrue(repo.unlockLandmark("secret_monolith"))
+        assertTrue(repo.unlockLandmark("secret_lantern"))
+        val lantern = db.landmarks().all().single { it.nodeId == "secret_lantern" }
+        assertEquals(0, lantern.costStamps)
+        assertEquals(600L, lantern.focusMinutesSnapshot)
+        assertEquals(history.map.xp, lantern.xpSnapshot)
     }
 }

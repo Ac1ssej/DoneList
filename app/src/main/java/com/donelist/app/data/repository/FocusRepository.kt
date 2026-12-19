@@ -8,6 +8,8 @@ import com.donelist.app.data.local.prefs.ActiveFocus.Phase
 import com.donelist.app.domain.engine.*
 import com.donelist.app.domain.model.*
 import java.time.Instant
+import java.time.LocalDate
+import java.time.LocalTime
 import java.time.ZoneId
 import java.util.UUID
 import kotlinx.coroutines.NonCancellable
@@ -30,14 +32,20 @@ class FocusRepository(
     val rating = MutableStateFlow<FocusSession?>(null)
     val offerBreak = MutableStateFlow(false)
 
-    suspend fun start(mode: FocusMode, minutes: Int, tag: String, phase: Phase = Phase.FOCUS) = mutex.withLock {
+    suspend fun start(
+        mode: FocusMode, minutes: Int, tag: String, phase: Phase = Phase.FOCUS,
+        breakAfterFocus: Boolean = mode == FocusMode.POMODORO
+    ) = mutex.withLock {
         if (store.current() != null) return@withLock
-        require(phase == Phase.FOCUS || mode == FocusMode.POMODORO)
+        // The v1 screen still offers a Pomodoro preset. Persist only the two v2 modes.
+        val normalized = if (mode == FocusMode.POMODORO) FocusMode.COUNTDOWN else mode
+        require(phase == Phase.FOCUS || normalized == FocusMode.COUNTDOWN && offerBreak.value)
         val planned = if (mode == FocusMode.STOPWATCH) 0 else minutes.also { require(it in 1..240) } * 60
         val resets = if (phase == Phase.BREAK) 0 else store.pendingResets()
         val now = clock()
-        val timer = ActiveFocus(UUID.randomUUID().toString(), phase, mode, tag.trim(), planned,
-            0, now.elapsed, now.wall, now.boot, true, 0, resets, now.wall)
+        val timer = ActiveFocus(UUID.randomUUID().toString(), phase, normalized, tag.trim(), planned,
+            0, now.elapsed, now.wall, now.boot, true, 0, resets, now.wall,
+            breakAfterFocus = normalized == FocusMode.COUNTDOWN && (phase == Phase.BREAK || breakAfterFocus))
         store.save(timer)
         offerBreak.value = false
         if (phase == Phase.FOCUS) rating.value = null
@@ -82,7 +90,7 @@ class FocusRepository(
                     onTimer(null, false)
                     if (completed != null) {
                         rating.value = completed
-                        offerBreak.value = completed.mode == FocusMode.POMODORO
+                        offerBreak.value = timer.breakAfterFocus
                         changed(completed.dateKey)
                     }
                     if (due && (timer.phase == Phase.BREAK || completed != null)) onReminder(timer.phase)
@@ -102,6 +110,29 @@ class FocusRepository(
             }
             action == Action.RECOVER && timer.isRunning -> onTimer(timer, visible)
         }
+    }
+
+    suspend fun addManualSession(
+        endDate: LocalDate, startTime: LocalTime, endTime: LocalTime, tag: String, reflection: String = ""
+    ): FocusSession = mutex.withLock {
+        val now = clock().wall
+        val zone = ZoneId.systemDefault()
+        require(endDate <= Instant.ofEpochMilli(now).atZone(zone).toLocalDate())
+        val startDate = if (endTime < startTime) endDate.minusDays(1) else endDate
+        val start = startDate.atTime(startTime).atZone(zone).toInstant().toEpochMilli()
+        val end = endDate.atTime(endTime).atZone(zone).toInstant().toEpochMilli()
+        require(start >= 0 && end <= now && end - start in 60_000L..28_800_000L)
+        val seconds = ((end - start) / 1000).toInt()
+        val row = FocusSession(dateKey = endDate.toString(), mode = FocusMode.COUNTDOWN,
+            tag = tag.trim(), plannedSeconds = seconds, actualSeconds = seconds,
+            startedAt = start, endedAt = end, updatedAt = now, source = FocusSource.MANUAL,
+            reflection = reflection)
+        db.withTransaction {
+            db.focusSessions().save(listOf(row))
+            db.recalculate(row.dateKey)
+        }
+        changed(row.dateKey)
+        row
     }
 
     suspend fun rate(id: String, state: FlowState) = edit(id, state)

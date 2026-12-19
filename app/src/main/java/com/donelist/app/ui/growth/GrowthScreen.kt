@@ -55,11 +55,10 @@ fun GrowthScreen(today: LocalDate, vm: TodayViewModel) {
         Text("单日缺席、次日活跃时自动用盾接续。连缺两天重新计数，今天未结束不提前扣盾。")
     }
     station?.let { point ->
-        val unlocked = point.threshold <= data.map.xp
         Sheet(point.name, { station = null }) {
-            Text((if (unlocked) "已点亮" else "未解锁") + "  ·  ${point.threshold} XP", color = palette.primary)
-            Text(point.commemoration, style = type.bodyLarge)
-            if (!unlocked) Text("还差 ${point.threshold - data.map.xp} XP", style = type.labelLarge)
+            Text(if (point.unlocked) "已点亮" else "未解锁", color = palette.primary)
+            if (!point.unlocked && point.costStamps > 0 && data.map.availableStamps == 0)
+                Text("还差 ${data.map.remaining} XP", style = type.labelLarge)
         }
     }
 }
@@ -81,8 +80,8 @@ private val symbols = with(Icons.Outlined) {
 
 @Composable
 private fun RouteMap(map: GrowthProgress, select: (Landmark) -> Unit) {
-    val position = map.stations.indexOfLast { it.unlocked } + map.ring.toInt()
-    val count = maxOf(map.stations.size, position + 2)
+    val position = map.stations.indexOfLast { it.unlocked }
+    val count = map.stations.size
     val scroll = rememberLazyListState()
     LaunchedEffect(position) { scroll.scrollToItem((position - 1).coerceAtLeast(0)) }
     Panel {
@@ -90,17 +89,17 @@ private fun RouteMap(map: GrowthProgress, select: (Landmark) -> Unit) {
             Text("成长地图", Modifier.weight(1f), style = type.titleMedium, fontWeight = FontWeight.SemiBold)
             Text("${map.xp} XP", color = palette.primary, style = type.titleLarge)
         }
-        Text("当前 · ${map.current.name}", style = type.labelLarge, color = palette.primary)
+        Text("当前 · ${map.stations[position].name}", style = type.labelLarge, color = palette.primary)
         LazyRow(Modifier.fillMaxWidth().background(palette.background, RoundedCornerShape(16.dp)), state = scroll) {
             items(count) { index ->
-                val point = map.stations.getOrNull(index)
-                    ?: GrowthMapEngine.star(index - map.stations.lastIndex.toLong(), index <= position)
+                val point = map.stations[index]
                 Waypoint(index, count, point, index == position) { select(point) }
             }
         }
         LinearProgressIndicator(progress = { map.progress }, modifier = Modifier.fillMaxWidth().height(6.dp),
             trackColor = palette.surfaceVariant)
-        Text("距${map.next.name}还差 ${map.remaining} XP", color = palette.onSurfaceVariant, style = type.bodyMedium)
+        val next = if (map.earnedStamps < GrowthMapEngine.thresholds.size) "下一枚星印" else "星途 · 第 ${map.ring + 1} 环"
+        Text("距${next}还差 ${map.remaining} XP", color = palette.onSurfaceVariant, style = type.bodyMedium)
     }
 }
 
@@ -147,7 +146,7 @@ private fun Waypoint(index: Int, count: Int, point: Landmark, current: Boolean, 
         Column(Modifier.align(if (high) Alignment.BottomCenter else Alignment.TopCenter).padding(vertical = 19.dp),
             horizontalAlignment = Alignment.CenterHorizontally) {
             Text(point.name, style = type.labelLarge, color = color, fontWeight = FontWeight.SemiBold)
-            Text("${point.threshold} XP", style = type.labelMedium, color = palette.onSurfaceVariant)
+            Text("${point.costStamps} 星印", style = type.labelMedium, color = palette.onSurfaceVariant)
         }
     }
 }

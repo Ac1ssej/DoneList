@@ -55,7 +55,7 @@ class BackupRepositoryTest {
     private fun repository(time: Clock = clock) = BackupRepository(db, prefs, folder.root, background,
         BackupImportCoordinator({ active }, { cancellations++ }), "1.0.0", time)
 
-    private fun json(data: BackupData) = backupJson.encodeToString(Backup(1, APP_PACKAGE, "1", 1, data))
+    private fun json(data: BackupData) = backupJson.encodeToString(Backup(BACKUP_SCHEMA_VERSION, APP_PACKAGE, "2.0.0", 1, data))
     private suspend fun exported() = BackupValidator.parse(repo.exportJson()).data
 
     @Before fun setup() = runBlocking {
@@ -115,7 +115,8 @@ class BackupRepositoryTest {
         assertEquals(288L, history.total)
         assertEquals(14, history.streak.activeDays)
         assertEquals(498L, history.map.xp)
-        assertEquals("静溪渡口", history.map.current.name)
+        assertEquals(3, history.map.availableStamps)
+        assertEquals("camp_start", history.map.stations.single { it.unlocked }.nodeId)
         assertEquals(14, history.streak.currentStreak)
         assertEquals(1, history.streak.shields)
         assertEquals(setOf(LocalDate.parse("2026-01-02")), history.streak.protectedDates)
@@ -203,8 +204,8 @@ class BackupRepositoryTest {
         val invalid = listOf(
             "", "{", "{}", text.replace(APP_PACKAGE, "wrong"),
             text.replace("backupSchemaVersion", "missing"),
-            text.replace("\"backupSchemaVersion\":1", "\"backupSchemaVersion\":\"1\""),
-            text.replace("\"backupSchemaVersion\":1", "\"backupSchemaVersion\":2"),
+            text.replace("\"backupSchemaVersion\":2", "\"backupSchemaVersion\":\"2\""),
+            text.replace("\"backupSchemaVersion\":2", "\"backupSchemaVersion\":3"),
             text.replace("focusSessions", "missing"), text.replace("QUANTIFIABLE", "UNKNOWN"),
             text.replace(day, "2026-02-30"), text.replace("\"quantity\":1.0", "\"quantity\":NaN"),
             text.replace("\"quantity\":1.0", "\"quantity\":\"1.0\""),
@@ -380,5 +381,150 @@ class BackupRepositoryTest {
         assertTrue(runCatching { repo.saveAutoBackup() }.isFailure)
         assertEquals(valid, target.readText())
         assertEquals(1, directory.listFiles()!!.size)
+    }
+
+    @Test fun frozenV1ExportMigratesAndReplacePreservesMatchingSnapshots() = runBlocking {
+        // Captured from v1.0.0 BackupRepository.exportJson(), before adding any v2 model fields.
+        val raw = requireNotNull(javaClass.getResource("/v1.0.0.json")).readText()
+        assertFalse("sourceFocusId" in raw)
+        val migrated = BackupValidator.parse(raw)
+        assertEquals(2, migrated.backupSchemaVersion)
+        val data = migrated.data
+        val record = data.doneRecords.single()
+        assertNull(record.sourceFocusId)
+        assertEquals("洛谷", record.tag)
+        assertTrue(data.habits.single().isArchived)
+        assertEquals(FocusMode.COUNTDOWN, data.focusSessions.single().mode)
+        assertEquals(FocusSource.TIMER, data.focusSessions.single().source)
+        assertEquals(ColorPalette.EMERALD, data.preferences.colorPalette)
+        assertFalse(data.preferences.countdownBreakReminder)
+        repo.importJson(raw, REPLACE_ALL)
+        assertEquals(data.copy(streakShieldLogs = emptyList()), exported())
+        val old = data.dailySummaries.single().copy(actionScore = 99, focusEfficiency = 1.11)
+        repo.importJson(json(data.copy(dailySummaries = listOf(old))), REPLACE_ALL)
+        assertEquals(old, exported().dailySummaries.single())
+        repo.importJson(json(data.copy(dailySummaries = listOf(old.copy(focusTotalSeconds = 900)))), REPLACE_ALL)
+        val repaired = exported().dailySummaries.single()
+        assertEquals(901L, repaired.focusTotalSeconds)
+        assertEquals(2, repaired.scoreRulesVersion)
+        assertEquals("手写总结", repaired.summaryText)
+        val partial = raw.replace(Regex(""""habits":\[.*?]"""), """"habits":[]""")
+        db.habits().save(listOf(data.habits.single().copy(name = "本地归档")))
+        db.doneRecords().clear()
+        repo.importJson(partial, MERGE_BY_UUID)
+        assertEquals("本地归档", exported().doneRecords.single().tag)
+    }
+
+    @Test fun mergeRebuildsBothMovedDatesOnlyAndPreservesUntouchedV1EvenWhenTextWins() = runBlocking {
+        val yesterday = "2026-01-09"
+        val earlier = "2026-01-08"
+        val fixed = done.copy(id = UUID.randomUUID().toString(), dateKey = earlier)
+        val old = locked.copy(scoreRulesVersion = 1, actionScore = 88, doneCount = 1, focusEfficiency = 1.17)
+        val untouched = old.copy(dateKey = earlier)
+        repo.importJson(json(sample.copy(doneRecords = listOf(done, fixed),
+            dailySummaries = listOf(untouched, old.copy(focusTotalSeconds = 901)))), REPLACE_ALL)
+        val moved = sample.copy(doneRecords = listOf(done.copy(dateKey = yesterday, updatedAt = 10)),
+            focusSessions = listOf(session.copy(dateKey = yesterday, updatedAt = 999000)),
+            dailySummaries = listOf(untouched.copy(actionScore = 5, focusEfficiency = 0.72, scoreRulesVersion = 2,
+                summaryText = "更新正文", updatedAt = 8)))
+        repo.importJson(json(moved), MERGE_BY_UUID)
+        val after = exported()
+        val stats = after.dailySummaries.associateBy { it.dateKey }
+        assertEquals(untouched.copy(summaryText = "更新正文", updatedAt = 8), stats[earlier])
+        assertEquals(2, stats[day]?.scoreRulesVersion)
+        assertEquals(0, stats[day]?.actionScore)
+        assertEquals(0, stats[day]?.doneCount)
+        assertEquals(2, stats[yesterday]?.scoreRulesVersion)
+        assertEquals(901L, stats[yesterday]?.focusTotalSeconds)
+        assertEquals(1, stats[yesterday]?.doneCount)
+        repo.importJson(json(moved), MERGE_BY_UUID)
+        assertEquals(after, exported())
+    }
+
+    @Test fun finalFocusReferencesIncludeLocalWinnersAndCannotStrandChildren() = runBlocking {
+        val linked = done.copy(sourceFocusId = session.id, updatedAt = 10, isAiExtracted = true)
+        val moved = session.copy(dateKey = "2026-01-09", updatedAt = 901001)
+        val partial = empty.copy(doneRecords = listOf(linked))
+        repo.importJson(json(partial), MERGE_BY_UUID)
+        assertEquals(linked, exported().doneRecords.single())
+        val before = exported()
+        val invalid = listOf(empty.copy(focusSessions = listOf(moved)),
+            partial.copy(doneRecords = listOf(linked.copy(sourceFocusId = UUID.randomUUID().toString()))),
+            partial.copy(focusSessions = listOf(moved.copy(updatedAt = 1)),
+                doneRecords = listOf(linked.copy(dateKey = moved.dateKey, updatedAt = 12))))
+        for (bad in invalid) {
+            assertTrue(runCatching { repo.importJson(json(bad), MERGE_BY_UUID) }.exceptionOrNull() is IllegalArgumentException)
+            assertEquals(before, exported())
+        }
+        repo.importJson(json(partial.copy(focusSessions = listOf(moved),
+            doneRecords = listOf(linked.copy(dateKey = moved.dateKey, updatedAt = 12)))), MERGE_BY_UUID)
+        assertEquals(moved.dateKey, exported().doneRecords.single().dateKey)
+    }
+
+    @Test fun bothSnapshotTypesRoundTripNewTablesAndMergeKeepsDebtAndNewestHiddenTime() = runBlocking {
+        val camp = UnlockedLandmark("camp_start", 1, 0, 0, 0)
+        val trail = UnlockedLandmark("trail_dawn", 10, 80, 20, 1)
+        val data = empty.copy(unlockedLandmarks = listOf(camp, trail), hiddenTags = listOf(HiddenTag("阅读", 2)),
+            preferences = UserPreferences(colorPalette = ColorPalette.OCEAN, countdownBreakReminder = true))
+        repo.importJson(json(data), REPLACE_ALL)
+        assertEquals(data, exported())
+        repo.saveAutoBackup()
+        repo.importJson(json(data.copy(unlockedLandmarks = listOf(camp.copy(unlockedAt = 3), trail.copy(unlockedAt = 4)),
+            hiddenTags = listOf(HiddenTag(" 阅读 ", 8)))), MERGE_BY_UUID)
+        val merged = data.copy(unlockedLandmarks = listOf(camp, trail.copy(unlockedAt = 4)),
+            hiddenTags = listOf(HiddenTag("阅读", 8)))
+        assertEquals(merged, exported())
+        val snapshots = repo.snapshots().groupBy { it.name.substringBefore('_') }
+        assertEquals(setOf("auto", "pre"), snapshots.keys)
+        for (file in snapshots.values.map { it.first() }) {
+            val saved = BackupValidator.parse(file.readText()).data
+            assertEquals(data.unlockedLandmarks, saved.unlockedLandmarks)
+            assertEquals(data.hiddenTags, saved.hiddenTags)
+            assertFalse("aiApiKey" in file.readText())
+        }
+        repo.importJson(json(data), MERGE_BY_UUID)
+        assertEquals(merged, exported())
+        repo.importJson(json(empty), REPLACE_ALL)
+        assertEquals(empty, exported())
+    }
+
+    @Test fun strictV2ShapeBoundsParentsAndTrimmedKeysAreCheckedBeforeSnapshot() = runBlocking {
+        val camp = UnlockedLandmark("camp_start", 1, 0, 0, 0)
+        val trail = UnlockedLandmark("trail_dawn", 2, 80, 1, 1)
+        val good = session.copy(actualSeconds = 28800, efficiencyFactor = 1.35, aiIntensity = 0.65,
+            aiIntensityReason = "🌱".repeat(40))
+        fun focus(row: FocusSession) = json(sample.copy(focusSessions = listOf(row)))
+        BackupValidator.parse(focus(good))
+        val bad = listOf(
+            json(sample).replace("\"sourceFocusId\":null,", ""),
+            json(sample).replace("\"hiddenTags\":[]", "\"extra\":[]"),
+            focus(good.copy(actualSeconds = 28801)), focus(good.copy(aiIntensity = 0.649)),
+            focus(good.copy(efficiencyFactor = 1.351)), focus(good.copy(revision = 0)),
+            focus(good.copy(aiIntensityReason = good.aiIntensityReason + "!")),
+            json(sample.copy(dailySummaries = listOf(locked.copy(focusEfficiency = 0.69)))),
+            json(sample.copy(hiddenTags = listOf(HiddenTag(" ", 1)))),
+            json(sample.copy(hiddenTags = listOf(HiddenTag("x", -1)))),
+            json(sample.copy(hiddenTags = listOf(HiddenTag(" x", 1), HiddenTag("x ", 2))))
+        ) + listOf(listOf(trail), listOf(camp, trail.copy(nodeId = "mountain_steps")),
+            listOf(camp, trail.copy(nodeId = "summit_beacon")), listOf(camp, camp),
+            listOf(camp, trail.copy(costStamps = 0)), listOf(camp.copy(nodeId = "unknown")),
+            listOf(camp.copy(xpSnapshot = -1))).map { json(sample.copy(unlockedLandmarks = it)) }
+        for ((index, text) in bad.withIndex()) {
+            assertTrue("case $index", runCatching { repo.importJson(text, REPLACE_ALL) }.exceptionOrNull() is IllegalArgumentException)
+        }
+        assertFalse(directory.exists())
+        assertEquals(sample, exported())
+    }
+
+    @Test fun repeatedMergeNeverWritesStatsOnAnUnchangedDay() = runBlocking {
+        val incoming = sample.copy(doneRecords = listOf(done.copy(quantity = 3.0, updatedAt = 88)))
+        repo.importJson(json(incoming), MERGE_BY_UUID)
+        val first = exported()
+        db.openHelper.writableDatabase.execSQL("""
+            CREATE TRIGGER fail_recompute BEFORE UPDATE OF action_score ON daily_summaries
+            BEGIN SELECT RAISE(ABORT, 'unexpected recalculation'); END
+        """)
+        repo.importJson(json(incoming), MERGE_BY_UUID)
+        assertEquals(first, exported())
     }
 }

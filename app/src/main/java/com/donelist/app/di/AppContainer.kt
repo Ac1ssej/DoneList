@@ -15,6 +15,7 @@ import com.donelist.app.domain.engine.RealtimeSummaryCoordinator
 import com.donelist.app.data.backup.BackupImportCoordinator
 import com.donelist.app.data.backup.BackupRepository
 import com.donelist.app.data.local.DoneListDatabase
+import com.donelist.app.data.local.MIGRATION_1_2
 import com.donelist.app.data.local.prefs.ActiveFocusStore
 import com.donelist.app.data.local.prefs.UserPreferencesStore
 import kotlinx.coroutines.*
@@ -22,7 +23,8 @@ import kotlinx.coroutines.flow.*
 
 class AppContainer(private val context: Context) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    val database = Room.databaseBuilder(context, DoneListDatabase::class.java, "donelist.db").build()
+    val database = Room.databaseBuilder(context, DoneListDatabase::class.java, "donelist.db")
+        .addMigrations(MIGRATION_1_2).build()
     val preferences = UserPreferencesStore(context)
     val activeFocus = ActiveFocusStore(context)
     private val ai = HybridAiRouter(preferences::current)

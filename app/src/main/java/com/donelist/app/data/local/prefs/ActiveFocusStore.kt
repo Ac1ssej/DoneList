@@ -14,7 +14,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
-import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.*
 
 private val Context.activeFocus by preferencesDataStore("active_focus")
 
@@ -40,7 +40,8 @@ data class ActiveFocus(
     val pauseCount: Int,
     val resetCount: Int,
     val startedAtWallMs: Long,
-    val partialMs: Int = 0
+    val partialMs: Int = 0,
+    val breakAfterFocus: Boolean = false
 ) {
     enum class Phase { FOCUS, BREAK }
 
@@ -60,7 +61,16 @@ class ActiveFocusStore(private val store: DataStore<Preferences>) {
     private val session = stringPreferencesKey("session")
     private val resets = intPreferencesKey("resets")
 
-    val data = store.data.map { row -> row[session]?.let { Json.decodeFromString<ActiveFocus>(it) } }
+    val data = store.data.map { row ->
+        val raw = row[session] ?: return@map null
+        val timer = Json.parseToJsonElement(raw).jsonObject
+        val migrated = if (timer["mode"] == JsonPrimitive("POMODORO")) buildJsonObject {
+            timer.forEach { (key, value) -> put(key, value) }
+            put("mode", "COUNTDOWN")
+            if ("breakAfterFocus" !in timer) put("breakAfterFocus", true)
+        } else timer
+        Json.decodeFromJsonElement<ActiveFocus>(migrated)
+    }
     suspend fun current() = data.first()
     suspend fun pendingResets() = store.data.first()[resets] ?: 0
 

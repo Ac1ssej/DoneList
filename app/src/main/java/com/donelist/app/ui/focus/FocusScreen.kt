@@ -65,7 +65,7 @@ fun FocusScreen(today: LocalDate, prefs: UserPreferences, vm: TodayViewModel) {
                 Text("休息 ${prefs.pomodoroBreakMinutes} 分钟，放松一下。")
                 Row {
                     Button(onClick = { vm.submit {
-                        focus.start(FocusMode.POMODORO, prefs.pomodoroBreakMinutes.coerceIn(1, 240), "", Phase.BREAK)
+                        focus.start(FocusMode.COUNTDOWN, prefs.pomodoroBreakMinutes.coerceIn(1, 240), "", Phase.BREAK)
                     } }) { Text("开始休息") }
                     TextButton(onClick = { focus.offerBreak.value = false }) { Text("跳过休息") }
                 }
@@ -182,7 +182,8 @@ private fun Timer(timer: ActiveFocus?, prefs: UserPreferences, vm: TodayViewMode
                     permission.launch(Manifest.permission.POST_NOTIFICATIONS)
                 vm.submit {
                     when {
-                        timer == null -> focus.start(mode, minutes, tag)
+                        timer == null -> focus.start(mode, minutes, tag, breakAfterFocus =
+                            mode == FocusMode.POMODORO || prefs.countdownBreakReminder)
                         timer.isRunning -> focus.pause()
                         else -> focus.resume()
                     }

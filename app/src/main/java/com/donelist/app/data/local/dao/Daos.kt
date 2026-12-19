@@ -3,6 +3,7 @@ package com.donelist.app.data.local.dao
 import androidx.room.*
 import com.donelist.app.data.local.entity.*
 import com.donelist.app.domain.engine.ActivityDay
+import com.donelist.app.domain.engine.FocusTotals
 import com.donelist.app.domain.model.*
 import kotlinx.coroutines.flow.Flow
 
@@ -41,7 +42,7 @@ interface DoneRecordDao {
     @Query("SELECT * FROM done_records WHERE date_key = :day ORDER BY completed_at DESC, id")
     fun observe(day: String): Flow<List<DoneRecord>>
 
-    @Query("SELECT * FROM done_records WHERE date_key = :day ORDER BY id")
+    @Query("SELECT * FROM done_records WHERE date_key = :day ORDER BY completed_at ASC, id ASC")
     suspend fun forDay(day: String): List<DoneRecord>
 
     @Query("SELECT * FROM done_records WHERE id = :id")
@@ -82,10 +83,10 @@ interface FocusSessionDao {
     @Query("DELETE FROM focus_sessions WHERE id = :id")
     suspend fun delete(id: String)
 
-    @Query("SELECT * FROM focus_sessions WHERE date_key = :day AND actual_seconds >= 60 ORDER BY ended_at DESC, id")
+    @Query("SELECT * FROM focus_sessions WHERE date_key = :day AND actual_seconds >= 60 ORDER BY started_at DESC, ended_at DESC, id DESC")
     fun observe(day: String): Flow<List<FocusSession>>
 
-    @Query("SELECT * FROM focus_sessions WHERE date_key = :day AND actual_seconds >= 60 ORDER BY id")
+    @Query("SELECT * FROM focus_sessions WHERE date_key = :day AND actual_seconds >= 60 ORDER BY started_at ASC, ended_at ASC, id ASC")
     suspend fun forDay(day: String): List<FocusSession>
 
     @Query("SELECT * FROM focus_sessions ORDER BY id")
@@ -177,5 +178,60 @@ interface StreakShieldLogDao {
     suspend fun save(rows: List<StreakShieldLog>)
 
     @Query("DELETE FROM streak_shield_logs")
+    suspend fun clear()
+}
+
+// SQLite trim(x) alone only strips ASCII spaces. Match Kotlin trim() for imported labels and notes.
+private const val WHITESPACE = "char(9,10,11,12,13,28,29,30,31,32,160,5760,8192,8193,8194,8195,8196," +
+    "8197,8198,8199,8200,8201,8202,8232,8233,8239,8287,12288)"
+
+@Dao
+interface LandmarkDao {
+    @Query("SELECT * FROM unlocked_landmarks ORDER BY node_id")
+    suspend fun all(): List<UnlockedLandmark>
+
+    @Query("""
+        SELECT date_key AS dateKey, action_score AS actionScore, done_count AS doneCount,
+            focus_total_seconds AS focusSeconds FROM daily_summaries WHERE date_key <= :today
+    """)
+    suspend fun activity(today: String): List<ActivityDay>
+
+    @Query("""
+        SELECT trim(tag, $WHITESPACE) AS tag, sum(actual_seconds) AS seconds, count(*) AS sessions,
+            sum(trim(reflection, $WHITESPACE) != '') AS reflections FROM focus_sessions
+        WHERE date_key <= :today AND actual_seconds >= 60 GROUP BY trim(tag, $WHITESPACE)
+    """)
+    suspend fun focusTotals(today: String): List<FocusTotals>
+
+    @Query("SELECT count(*) FROM done_records WHERE date_key <= :today AND trim(feynman_reflection, $WHITESPACE) != ''")
+    suspend fun feynmanCount(today: String): Int
+
+    @Upsert
+    suspend fun save(rows: List<UnlockedLandmark>)
+
+    @Query("DELETE FROM unlocked_landmarks")
+    suspend fun clear()
+}
+
+@Dao
+interface TagHistoryDao {
+    @Query("""
+        SELECT label FROM (
+            SELECT trim(tag, $WHITESPACE) AS label, ended_at AS used FROM focus_sessions
+            UNION ALL SELECT trim(tag, $WHITESPACE), completed_at FROM done_records
+            UNION ALL SELECT trim(name, $WHITESPACE), updated_at FROM habits WHERE is_archived = 0
+        )
+        WHERE label != '' AND label NOT IN (SELECT tag FROM hidden_tags)
+        GROUP BY label ORDER BY max(used) DESC, count(*) DESC, label LIMIT 10
+    """)
+    fun recent(): Flow<List<String>>
+
+    @Query("SELECT * FROM hidden_tags ORDER BY tag")
+    suspend fun all(): List<HiddenTag>
+
+    @Upsert
+    suspend fun save(rows: List<HiddenTag>)
+
+    @Query("DELETE FROM hidden_tags")
     suspend fun clear()
 }

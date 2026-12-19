@@ -161,7 +161,7 @@ class TodayUiTest {
         onNodeWithContentDescription(date).performSemanticsAction(SemanticsActions.OnClick)
         waitFor("$past  ·  21 分")
         onNodeWithContentDescription("晨光林径，未解锁").performClick()
-        onNodeWithText("还差 84 XP").assertExists()
+        onNodeWithText("还差 44 XP").assertExists()
         onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsActions.Dismiss))[0]
             .performSemanticsAction(SemanticsActions.Dismiss)
         onNodeWithText("今日").performClick()
