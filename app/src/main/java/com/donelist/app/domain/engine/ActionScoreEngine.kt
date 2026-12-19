@@ -53,25 +53,34 @@ object ActionScoreEngine {
     private fun FocusSession.seconds() =
         if (mode == FocusMode.STOPWATCH) actualSeconds else minOf(actualSeconds, plannedSeconds)
 
+    fun intensity(session: FocusSession) = with(session) {
+        when {
+            intensityLocked || (reflection.isNotBlank() && extractionStatus != ExtractionStatus.NONE) -> aiIntensity
+            flowState == FlowState.HIGH_FLOW -> C.HIGH_FLOW
+            flowState == FlowState.DISTRACTED -> C.DISTRACTED
+            else -> 1.0
+        }
+    }
+
     fun efficiency(session: FocusSession): Double = with(session) {
         val completion = if (mode == FocusMode.STOPWATCH || plannedSeconds <= 0) 1.0
             else (seconds().toDouble() / plannedSeconds).coerceIn(0.0, 1.0)
         val stability = (1.0 - C.PAUSE_PENALTY * pauseCount - C.RESET_PENALTY * resetCount)
             .coerceIn(C.STABILITY_MIN, 1.0)
-        val flow = when (flowState) {
-            FlowState.HIGH_FLOW -> C.HIGH_FLOW
-            FlowState.STEADY -> 1.0
-            FlowState.DISTRACTED -> C.DISTRACTED
-        }
-        val completionFactor = 1.0 - C.COMPLETION_WEIGHT * (1.0 - completion)
-        (flow * completionFactor * stability).coerceIn(C.EFFICIENCY_MIN, C.EFFICIENCY_MAX)
+        val objective = if (source == FocusSource.MANUAL) 1.0 else
+            (1.0 - C.COMPLETION_WEIGHT * (1.0 - completion)) * stability
+        (objective * intensity(session)).coerceIn(C.EFFICIENCY_MIN, C.EFFICIENCY_MAX)
     }
 
     fun calculate(records: List<DoneRecord>, sessions: List<FocusSession>): ActionScoreBreakdown {
-        val (individual, grouped) = records.partition {
+        val (linked, standalone) = records.partition { it.sourceFocusId != null }
+        val extracted = linked.groupBy { it.dateKey to it.sourceFocusId }.values.sumOf { group ->
+            -C.FOCUS_EXTRACT_CAP * expm1(-group.sumOf(::taskScore) / C.FOCUS_EXTRACT_CAP)
+        }
+        val (individual, grouped) = standalone.partition {
             it.habitId == null || it.recordMode == RecordMode.MILESTONE
         }
-        val tasks = individual.sumOf(::taskScore) + grouped
+        val tasks = extracted + individual.sumOf(::taskScore) + grouped
             .groupBy { Triple(it.dateKey, it.habitId, it.recordMode) }.values.sumOf(::quantScore)
         var seconds = 0L
         var effective = 0.0

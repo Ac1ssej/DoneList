@@ -33,17 +33,62 @@ object OfflineAiEngine : AiEngine {
         return TaskEvaluation(score, input.milestoneLevel, reason.limitChars(40), DifficultySource.AI_OFFLINE)
     }
 
+    private val positive = listOf("投入", "专注", "顺利", "攻克", "跑通", "推导", "高效", "沉浸")
+    private val negative = listOf("走神", "分心", "刷手机", "困", "卡壳", "低效", "断断续续")
+    private val split = Regex("[。；！？，、,;!?\\n]+|然后|并且|顺手|完成了")
+    private val feelings = Regex("今天|现在|这次|感觉|觉得|有点|非常|特别|很|挺|太|一直|我|了|好|真|啊|呀|的|" +
+        "开心|累|疲惫|焦虑|难过|烦|不错|状态|还行|一般|不太|没|不|卡壳很久|卡壳|断断续续|走神|分心|刷手机|困|投入|专注|顺利|高效|低效|沉浸")
+
+    override suspend fun analyzeFocusReflection(input: FocusReflectionInput): FocusAnalysisResult {
+        val text = input.reflection.trim()
+        val balance = positive.count { it in text } - negative.count { it in text }
+        val density = text.filter(Char::isLetterOrDigit).toSet().size.coerceAtMost(30) / 600.0
+        val intensity = (1.0 + 0.08 * balance + density).coerceIn(0.75, 1.25)
+        val reason = when {
+            balance > 0 -> "心得中提到${positive.first { it in text }}，投入度较高"
+            balance < 0 -> "心得中提到${negative.first { it in text }}，专注受到影响"
+            else -> "按心得细节和实际投入估算"
+        }
+        val phrases = text.splitToSequence(split).map { it.trim() }.filter {
+            it.replace(feelings, "").count(Char::isLetterOrDigit) >= 2
+        }.distinct().take(3).toList().ifEmpty {
+            if (text.isEmpty()) emptyList()
+            else listOf("${input.tag.trim()}专注 ${input.actualSeconds / 60} 分钟")
+        }
+        val tasks = phrases.map { phrase ->
+            val title = phrase.limitChars(30)
+            val detail = if (phrase == title) "" else phrase
+            val level = when {
+                "攻克" in phrase || "突破" in phrase -> MilestoneLevel.BREAKTHROUGH
+                "跑通" in phrase || "解决" in phrase -> MilestoneLevel.KEY_NODE
+                else -> MilestoneLevel.EXPLORE
+            }
+            val rating = evaluateTask(TaskInput(title, detail, "", RecordMode.MILESTONE, null, "", level))
+            ExtractedTaskItem(title, detail, rating.difficulty, level, rating.reason)
+        }
+        return FocusAnalysisResult(intensity, reason.limitChars(40), tasks)
+    }
+
     override suspend fun generateDailySummary(context: SummaryContext): SummaryGeneration = with(context) {
+        val byFocus = tasks.groupBy { it.sourceFocusOrder }
         val text = buildString {
-            val main = tasks.maxByOrNull { it.taskRawScore }?.task
-            if (main != null) {
-                append("今天完成了 ${tasks.size} 件事。")
-                val amount = main.quantity
-                if (amount != null) append("其中一笔是「${main.title}」，记了 ${amount.toString().removeSuffix(".0")}${main.unitLabel}。")
-                else append("「${main.title}」取得了阶段性进展。")
-                tasks.firstOrNull { it.task.feynmanReflection.isNotBlank() }?.let {
-                    append("在「${it.task.title}」中记下了「${it.task.feynmanReflection}」。")
-                }
+            if (tasks.isNotEmpty()) append("今天完成了 ${tasks.size} 件事。")
+            for (session in focus) {
+                append("第${session.orderIndex}段 ${session.timeRange} ")
+                append(session.tag.ifBlank { "专注" })
+                append("，效率 ${(session.efficiencyFactor * 100).roundToInt()}%")
+                val linked = byFocus[session.orderIndex].orEmpty()
+                if (linked.isNotEmpty()) append("，完成了" + linked.joinToString("、") { "「${it.task.title}」" })
+                else if (session.reflection.isNotBlank()) append("，记下了「${session.reflection.limitChars(40)}」")
+                append("。")
+            }
+            for (row in byFocus[null].orEmpty()) {
+                append("${row.completedTime} 完成「${row.task.title}」")
+                row.task.quantity?.let { append(" ${it.toString().removeSuffix(".0")}${row.task.unitLabel}") }
+                append("。")
+            }
+            tasks.firstOrNull { it.task.feynmanReflection.isNotBlank() }?.let {
+                append("在「${it.task.title}」中记下了「${it.task.feynmanReflection}」。")
             }
             val seconds = focus.sumOf { it.actualSeconds.toLong() }
             if (seconds > 0) {

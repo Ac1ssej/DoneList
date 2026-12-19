@@ -34,7 +34,8 @@ data class Habit(
 @Entity(
     tableName = "done_records",
     indices = [Index("date_key", name = "idx_done_date"),
-        Index("habit_id", "date_key", name = "idx_done_habit_date")]
+        Index("habit_id", "date_key", name = "idx_done_habit_date"),
+        Index("source_focus_id", name = "idx_done_source_focus")]
 )
 data class DoneRecord(
     @PrimaryKey val id: String = UUID.randomUUID().toString(),
@@ -56,7 +57,11 @@ data class DoneRecord(
     @ColumnInfo(name = "task_raw_score") val taskRawScore: Double = 0.0,
     val revision: Long = 1,
     @ColumnInfo(name = "completed_at") val completedAt: Long,
-    @ColumnInfo(name = "updated_at") val updatedAt: Long = completedAt
+    @ColumnInfo(name = "updated_at") val updatedAt: Long = completedAt,
+    @ColumnInfo(defaultValue = "''") val tag: String = "",
+    @ColumnInfo(name = "source_focus_id") val sourceFocusId: String? = null,
+    @ColumnInfo(name = "is_ai_extracted", defaultValue = "0") val isAiExtracted: Boolean = false,
+    @ColumnInfo(name = "user_edited", defaultValue = "0") val userEdited: Boolean = false
 )
 
 @Serializable
@@ -74,7 +79,14 @@ data class FocusSession(
     @ColumnInfo(name = "efficiency_factor") val efficiencyFactor: Double = 1.0,
     @ColumnInfo(name = "started_at") val startedAt: Long,
     @ColumnInfo(name = "ended_at") val endedAt: Long,
-    @ColumnInfo(name = "updated_at") val updatedAt: Long = endedAt
+    @ColumnInfo(name = "updated_at") val updatedAt: Long = endedAt,
+    @ColumnInfo(defaultValue = "''") val reflection: String = "",
+    @ColumnInfo(name = "ai_intensity", defaultValue = "1.0") val aiIntensity: Double = 1.0,
+    @ColumnInfo(name = "ai_intensity_reason", defaultValue = "''") val aiIntensityReason: String = "",
+    @ColumnInfo(name = "intensity_locked", defaultValue = "0") val intensityLocked: Boolean = false,
+    @ColumnInfo(defaultValue = "'TIMER'") val source: FocusSource = FocusSource.TIMER,
+    @ColumnInfo(name = "extraction_status", defaultValue = "'NONE'") val extractionStatus: ExtractionStatus = ExtractionStatus.NONE,
+    @ColumnInfo(defaultValue = "1") val revision: Long = 1
 )
 
 @Serializable
@@ -102,4 +114,21 @@ data class StreakShieldLog(
     @PrimaryKey @ColumnInfo(name = "date_key") val dateKey: String,
     @ColumnInfo(name = "auto_applied") val autoApplied: Boolean = true,
     @ColumnInfo(name = "created_at") val createdAt: Long
+)
+
+@Serializable
+@Entity(tableName = "unlocked_landmarks")
+data class UnlockedLandmark(
+    @PrimaryKey @ColumnInfo(name = "node_id") val nodeId: String,
+    @ColumnInfo(name = "unlocked_at") val unlockedAt: Long,
+    @ColumnInfo(name = "xp_snapshot") val xpSnapshot: Long,
+    @ColumnInfo(name = "focus_minutes_snapshot") val focusMinutesSnapshot: Long,
+    @ColumnInfo(name = "cost_stamps") val costStamps: Int
+)
+
+@Serializable
+@Entity(tableName = "hidden_tags")
+data class HiddenTag(
+    @PrimaryKey val tag: String,
+    @ColumnInfo(name = "hidden_at") val hiddenAt: Long
 )

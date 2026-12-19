@@ -1,5 +1,6 @@
 package com.donelist.app.data.repository
 
+import android.app.Application
 import androidx.room.Room
 import com.donelist.app.data.ai.*
 import com.donelist.app.data.backup.*
@@ -10,8 +11,17 @@ import com.donelist.app.domain.engine.*
 import com.donelist.app.domain.model.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.*
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
+import okio.Buffer
+import java.time.LocalDate
+import java.time.ZoneId
 import org.junit.*
 import org.junit.Assert.*
 import org.junit.runner.RunWith
@@ -21,7 +31,7 @@ import org.robolectric.annotation.Config
 import java.util.concurrent.atomic.AtomicInteger
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34])
+@Config(sdk = [34], application = Application::class)
 class DoneRepositoryTest {
     private val day = "2026-01-09"
     private val task = DoneRecord(dateKey = day, title = "论文复现", recordMode = RecordMode.MILESTONE,
@@ -265,16 +275,166 @@ class DoneRepositoryTest {
             t.copy(feynmanReflection = "x"), t.copy(recordMode = RecordMode.DURATION),
             t.copy(quantity = 2.0), t.copy(unitLabel = "题"), t.copy(milestoneLevel = MilestoneLevel.HALFWAY))
         val focusVariants = listOf(f.copy(mode = FocusMode.COUNTDOWN), f.copy(tag = "复习"),
+            f.copy(orderIndex = 2), f.copy(timeRange = "14:00-15:00"), f.copy(reflection = "心得"),
+            f.copy(aiIntensity = 1.2), f.copy(source = FocusSource.MANUAL),
             f.copy(actualSeconds = 902), f.copy(flowState = FlowState.HIGH_FLOW), f.copy(efficiencyFactor = 0.8))
         val variants = taskVariants.map { context.copy(tasks = listOf(scored.copy(task = it))) } +
             focusVariants.map { context.copy(focus = listOf(it)) } + listOf(
+                context.copy(tasks = listOf(scored.copy(completedTime = "10:01"))),
+                context.copy(tasks = listOf(scored.copy(tag = "标签"))),
+                context.copy(tasks = listOf(scored.copy(sourceFocusOrder = 1))),
                 context.copy(tasks = listOf(scored.copy(difficultyScore = 1.0))),
                 context.copy(tasks = listOf(scored.copy(taskRawScore = 0.0))),
                 context.copy(actionScore = 99), context.copy(activeDays = 5), context.copy(sevenDayAverage = 99.0)
             )
         variants.forEach { assertNotEquals(hash, summaries.fingerprint(it)) }
-        val backup = Backup(1, APP_PACKAGE, "1.0.0", 1, BackupData(emptyList(), listOf(saved()),
+        val backup = Backup(BACKUP_SCHEMA_VERSION, APP_PACKAGE, "2.0.0", 1, BackupData(emptyList(), listOf(saved()),
             listOf(focus), listOf(summary()), emptyList(), UserPreferences()))
         assertEquals(backup, BackupValidator.parse(backupJson.encodeToString(backup)))
+    }
+
+    @Test fun chronologicalQueriesUseStableTiesAndTagsCombineAllSources() = runBlocking {
+        val session = FocusSession("c", day, FocusMode.STOPWATCH, " 数学 ", 0, 60, startedAt = 2, endedAt = 80)
+        db.focusSessions().save(listOf(session, session.copy(id = "b", startedAt = 1, endedAt = 90),
+            session.copy(id = "a", endedAt = 100), session.copy(id = "d", tag = "阅读")))
+        assertEquals(listOf("b", "c", "d", "a"), db.focusSessions().forDay(day).map { it.id })
+        assertEquals(db.focusSessions().forDay(day), repo.focus(day).first())
+        val done = task.copy(id = "a", completedAt = 100, tag = "实验")
+        db.doneRecords().save(listOf(done, done.copy(id = "b", completedAt = 90, tag = "\t数学　"),
+            done.copy(id = "c", completedAt = 90, tag = "阅读")))
+        assertEquals(listOf("b", "c", "a"), db.doneRecords().forDay(day).map { it.id })
+        val habit = Habit(name = "写作", category = "学习", recordMode = RecordMode.MILESTONE, createdAt = 110)
+        db.habits().save(listOf(habit, habit.copy(id = "h", name = "归档", isArchived = true),
+            habit.copy(id = "blank", name = "\t　")))
+        assertEquals(listOf("写作", "数学", "实验", "阅读"), repo.recentTags.first())
+        repo.hideTag(" 数学 ")
+        assertEquals(listOf("写作", "实验", "阅读"), repo.recentTags.first())
+        assertEquals(" 数学 ", db.focusSessions().find("c")?.tag)
+        db.habits().save((1..12).map { habit.copy(id = "h$it", name = "新$it", updatedAt = 200L + it) })
+        assertEquals((12 downTo 3).map { "新$it" }, repo.recentTags.first())
+    }
+
+    @Test fun hiddenTagsStayInHistoryAndJournalCombinesBothSourcesByTime() = runBlocking {
+        db.focusSessions().save(listOf(FocusSession("f", day, FocusMode.STOPWATCH, " 阅读 ", 0, 60,
+            startedAt = 10, endedAt = 60010, reflection = "读完第三章")))
+        db.doneRecords().save(listOf(
+            task.copy(id = "a", tag = "阅读", completedAt = 61000, feynmanReflection = "复述要点"),
+            task.copy(id = "b", tag = "数学", completedAt = 200, feynmanReflection = "整理错题"),
+            task.copy(id = "c", tag = "阅读", completedAt = 80000, feynmanReflection = "　 ")))
+        repo.hideTag("阅读")
+        assertEquals(listOf("数学"), repo.recentTags.first())
+        assertEquals(listOf("阅读", "数学"), repo.usedTags.first())
+        val (records, sessions) = repo.tagHistory("阅读").first()
+        assertEquals(listOf("c", "a"), records.map { it.id })
+        assertEquals("f", sessions.single().id)
+        val journal = repo.journal.first()
+        assertEquals(listOf("复述要点", "读完第三章", "整理错题"), journal.map { it.text })
+        assertEquals(listOf(null, 10L, null), journal.map { it.start })
+    }
+
+    @Test fun unlockChecksFreshBalancesAndSecretsInsideTransaction() = runBlocking {
+        assertFalse(repo.unlockLandmark("trail_dawn"))
+        assertFalse(repo.unlockLandmark("secret_peak"))
+        db.dailySummaries().save(listOf(DailySummary(day, actionScore = 80, doneCount = 1, updatedAt = 1)))
+        assertFalse(repo.unlockLandmark("mountain_study"))
+        val results = List(2) { async { repo.unlockLandmark("trail_dawn") } }.awaitAll()
+        assertEquals(1, results.count { it })
+        assertFalse(repo.unlockLandmark("mountain_study"))
+        assertTrue(repo.unlockLandmark("secret_peak"))
+        val saved = db.landmarks().all()
+        assertEquals(setOf("camp_start", "trail_dawn", "secret_peak"), saved.map { it.nodeId }.toSet())
+        assertEquals(95L, saved.single { it.nodeId == "trail_dawn" }.xpSnapshot)
+        db.dailySummaries().clear()
+        assertEquals(0, repo.growth(java.time.LocalDate.now()).first().map.availableStamps)
+        assertEquals(saved, db.landmarks().all())
+    }
+
+    @Test fun realFocusAndFeynmanRowsDriveSecretSnapshotsAndTagMinutes() = runBlocking {
+        val session = FocusSession("a", day, FocusMode.STOPWATCH, " 研究 ", 0, 18000,
+            startedAt = 0, endedAt = 18000000, reflection = "推导")
+        db.focusSessions().save(listOf(session, session.copy(id = "b", tag = "研究", reflection = "\n")))
+        db.doneRecords().save((1..9).map { task.copy(id = it.toString(), feynmanReflection = "思考$it") })
+        db.recalculate(day)
+        val history = repo.growth(java.time.LocalDate.parse(day)).first()
+        assertEquals(10, history.achievements.reflections)
+        assertEquals(9, history.achievements.doneCount)
+        assertEquals(mapOf("研究" to 600L), history.achievements.topTagMinutes)
+        assertTrue(repo.unlockLandmark("secret_monolith"))
+        assertTrue(repo.unlockLandmark("secret_lantern"))
+        val lantern = db.landmarks().all().single { it.nodeId == "secret_lantern" }
+        assertEquals(0, lantern.costStamps)
+        assertEquals(600L, lantern.focusMinutesSnapshot)
+        assertEquals(history.map.xp, lantern.xpSnapshot)
+    }
+
+    @Test fun reversedIdsStayChronologicalFromRoomThroughPayloadHttpAndOfflineText() = runBlocking {
+        fun at(hour: Int, minute: Int) = LocalDate.parse(day).atTime(hour, minute)
+            .atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
+        val early = FocusSession("ffffffff-ffff-4fff-8fff-ffffffffffff", day, FocusMode.COUNTDOWN,
+            "上午算法", 1500, 1500, startedAt = at(8, 5), endedAt = at(8, 30),
+            reflection = "推导递推式", aiIntensity = 1.2, source = FocusSource.MANUAL)
+        val late = early.copy(id = "00000000-0000-4000-8000-000000000000", tag = "下午实验",
+            startedAt = at(14, 20), endedAt = at(14, 45), reflection = "跑通模型", source = FocusSource.TIMER)
+        db.focusSessions().save(listOf(late, early))
+        fun outcome(session: FocusSession, title: String) = task.copy(id = session.id, title = title,
+            sourceFocusId = session.id, tag = session.tag, completedAt = session.endedAt)
+        db.doneRecords().save(listOf(outcome(late, "模型验证"), outcome(early, "算法证明")))
+        db.recalculate(day)
+        val captured = CompletableDeferred<SummaryContext>()
+        generate = { captured.complete(it); "总结" }
+        repo.refresh(day).join()
+        val context = withTimeout(5000) { captured.await() }
+        assertEquals(listOf(1, 2), context.focus.map { it.orderIndex })
+        assertEquals(listOf("08:05-08:30", "14:20-14:45"), context.focus.map { it.timeRange })
+        assertEquals(listOf(1, 2), context.tasks.map { it.sourceFocusOrder })
+        assertEquals(listOf("08:30", "14:45"), context.tasks.map { it.completedTime })
+        assertEquals("上午算法", context.tasks.first().tag)
+        assertEquals("推导递推式", context.focus.first().reflection)
+        assertEquals(1.2, context.focus.first().aiIntensity, 0.0)
+        assertEquals(FocusSource.MANUAL, context.focus.first().source)
+        val buffer = Buffer()
+        val http = OkHttpClient.Builder().addInterceptor { chain ->
+            chain.request().body!!.writeTo(buffer)
+            Response.Builder().protocol(Protocol.HTTP_1_1).code(200).message("OK").request(chain.request())
+                .body("""{"choices":[{"message":{"content":"总结"}}]}""".toResponseBody()).build()
+        }.build()
+        DeepSeekAiClient({ prefs }, http).generateDailySummary(context)
+        val messages = Json.parseToJsonElement(buffer.readUtf8()).jsonObject.getValue("messages").jsonArray
+        val prompt = messages.first().jsonObject.getValue("content").jsonPrimitive.content
+        assertTrue("orderIndex" in prompt && "timeRange" in prompt && "严禁颠倒" in prompt)
+        val payload = messages.last().jsonObject.getValue("content").jsonPrimitive.content
+        assertEquals(context.payload(), payload)
+        val text = OfflineAiEngine.generateDailySummary(context).text
+        for (output in listOf(payload, text)) {
+            for ((a, b) in listOf("上午算法" to "下午实验", "算法证明" to "模型验证", "08:05-08:30" to "14:20-14:45")) {
+                assertTrue(output, output.indexOf(a) >= 0 && output.indexOf(a) < output.indexOf(b))
+            }
+        }
+        assertTrue(text.indexOf("算法证明") < text.indexOf("14:20-14:45"))
+    }
+
+    @Test fun importAwaitsSupersededSummariesStillCleaningUp() = runBlocking {
+        repo.add(task, 1.0)
+        val started = CompletableDeferred<Unit>()
+        val cleaningUp = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        generate = {
+            started.complete(Unit)
+            try { awaitCancellation() } finally {
+                withContext(NonCancellable) { cleaningUp.complete(Unit); release.await() }
+            }
+        }
+        val old = repo.refresh(day)
+        withTimeout(5000) { started.await() }
+        val next = summaries.schedule(day)
+        withTimeout(5000) { cleaningUp.await() }
+        val cancel = async(start = CoroutineStart.UNDISPATCHED) { summaries.cancelPending() }
+        try {
+            assertFalse(cancel.isCompleted)
+        } finally {
+            release.complete(Unit)
+        }
+        withTimeout(5000) { cancel.await() }
+        assertTrue(old.isCompleted && next.isCompleted)
     }
 }

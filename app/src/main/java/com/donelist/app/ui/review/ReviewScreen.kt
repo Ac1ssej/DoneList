@@ -21,11 +21,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.donelist.app.data.local.entity.*
 import com.donelist.app.domain.engine.*
-import com.donelist.app.domain.model.FocusMode
+import com.donelist.app.data.ai.localTime
+import com.donelist.app.ui.focus.FocusCard
+import com.donelist.app.ui.focus.ManualSessionSheet
 import com.donelist.app.ui.today.*
 import java.time.*
-import java.time.format.DateTimeFormatter
-import kotlin.math.roundToInt
 
 @Composable
 internal fun heatColor(level: Int): Color {
@@ -66,29 +66,22 @@ fun ReviewScreen(today: LocalDate, vm: TodayViewModel) {
     val habits by vm.habits.collectAsState()
     var editor by remember { mutableStateOf<DoneRecord?>(null) }
     Column(Modifier.fillMaxSize()) {
-        Row(Modifier.padding(16.dp, 10.dp).background(palette.surfaceVariant, RoundedCornerShape(16.dp)).padding(4.dp)) {
-            listOf("按日历", "按项目趋势", "复盘金句").forEachIndexed { index, name ->
-                val active = segment == index
-                Surface(onClick = { segment = index }, modifier = Modifier.weight(1f).semantics { selected = active },
-                    shape = RoundedCornerShape(12.dp), color = if (active) palette.surface else Color.Transparent) {
-                    Box(Modifier.height(40.dp), contentAlignment = Alignment.Center) {
-                        Text(name, style = type.labelLarge, color = if (active) palette.primary else palette.onSurfaceVariant)
-                    }
-                }
-            }
+        Box(Modifier.padding(16.dp, 10.dp)) {
+            Segments(listOf("按日历", "按标签趋势", "心得与复盘"), segment) { segment = it }
         }
         when (segment) {
             0 -> CalendarReview(today, vm, habits) { editor = it }
-            1 -> Projects(today, vm, habits) { editor = it }
+            1 -> Tags(today, vm, habits) { editor = it }
             else -> Reflections(vm)
         }
     }
-    editor?.let { RecordEditor(it.dateKey, it, null, habits, vm) { editor = null } }
+    editor?.let { RecordEditor(it.dateKey, it, vm) { editor = null } }
 }
 
 @Composable
 private fun CalendarReview(today: LocalDate, vm: TodayViewModel, habits: List<Habit>, edit: (DoneRecord) -> Unit) {
     var selected by rememberSaveable(today) { mutableStateOf(today) }
+    var manual by remember { mutableStateOf(false) }
     var adding by remember { mutableStateOf(false) }
     val month = YearMonth.from(selected)
     val weeks by key(month) { remember { vm.done.month(month) }.collectAsState(emptyList()) }
@@ -116,13 +109,21 @@ private fun CalendarReview(today: LocalDate, vm: TodayViewModel, habits: List<Ha
                 }
             }
             items(records, key = { it.id }) { row ->
-                RecordCard(row, habits.find { it.id == row.habitId }) { edit(row) }
+                RecordCard(row, habits.find { it.id == row.habitId }, focus.find { it.id == row.sourceFocusId }) { edit(row) }
             }
-            item { FocusPreview(focus, summary) }
+            item {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("独立专注 · ${focus.sumOf { it.actualSeconds.toLong() } / 60} 分钟",
+                        Modifier.weight(1f), style = type.titleMedium)
+                    TextButton(onClick = { manual = true }) { Text("＋ 补录专注") }
+                }
+            }
+            items(focus, key = { "focus-${it.id}" }) { FocusCard(it, vm) }
             item { Memories(today, vm, "间隔时光回顾") }
         }
     }
-    if (adding) RecordEditor(day, null, null, habits, vm) { adding = false }
+    if (manual) ManualSessionSheet(selected, vm) { manual = false }
+    if (adding) RecordEditor(day, null, vm) { adding = false }
 }
 
 @Composable
@@ -178,73 +179,62 @@ private fun Calendar(month: YearMonth, weeks: List<List<HeatDay?>>, selected: Lo
 }
 
 @Composable
-private fun FocusPreview(sessions: List<FocusSession>, summary: DailySummary?) {
-    val seconds = sessions.sumOf { it.actualSeconds.toLong() }
-    val efficiency = if (seconds == 0L) "—" else "${((summary?.focusEfficiency ?: 1.0) * 100).roundToInt()}%"
-    Panel {
-        Text("独立专注", style = type.titleMedium)
-        Text("${seconds / 60} 分钟   ·   ${sessions.size} 次   ·   利用率 $efficiency", style = type.labelLarge,
-            color = palette.primary)
-        sessions.take(3).forEach { session ->
-            val time = Instant.ofEpochMilli(session.endedAt).atZone(ZoneId.systemDefault())
-                .format(DateTimeFormatter.ofPattern("HH:mm"))
-            val mode = when (session.mode) {
-                FocusMode.STOPWATCH -> "正计时"
-                FocusMode.POMODORO -> "番茄"
-                FocusMode.COUNTDOWN -> "倒计时"
-            }
-            Text("$time  ·  $mode  ${session.tag}  ·  ${session.actualSeconds / 60} 分钟",
-                color = palette.onSurfaceVariant, style = type.bodyMedium)
-        }
-    }
-}
-
-@Composable
-private fun Projects(today: LocalDate, vm: TodayViewModel, habits: List<Habit>, edit: (DoneRecord) -> Unit) {
+private fun Tags(today: LocalDate, vm: TodayViewModel, habits: List<Habit>, edit: (DoneRecord) -> Unit) {
+    val tags by vm.done.usedTags.collectAsState(emptyList())
     var selection by rememberSaveable { mutableStateOf<String?>(null) }
-    val habit = habits.find { it.id == selection } ?: habits.firstOrNull()
-    if (habit == null) {
-        Text("在今日页新建习惯后，这里会展示长期投入。", Modifier.padding(20.dp), color = palette.onSurfaceVariant)
+    val label = selection?.takeIf { it in tags } ?: tags.firstOrNull()
+    if (label == null) {
+        Text("在随手记或专注里加上标签，就能看到长期投入。", Modifier.padding(20.dp), color = palette.onSurfaceVariant)
         return
     }
-    Column {
-        LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(habits, key = { it.id }) { option ->
-                FilterChip(option.id == habit.id, { selection = option.id },
-                    label = { Text(option.name + if (option.isArchived) " · 已归档" else "") })
+    LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        items(tags, key = { it }) { tag ->
+            FilterChip(tag == label, { selection = tag }, label = { Text(tag) })
+        }
+    }
+    val history by key(label) { remember { vm.done.tagHistory(label) }.collectAsState(null) }
+    val (records, sessions) = history ?: return
+    val byId = remember(sessions) { sessions.associateBy { it.id } }
+    LazyColumn(contentPadding = listPadding, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        item { TrendPanel(today, records, sessions) }
+        if (sessions.isNotEmpty()) item { Text("专注记录", style = type.titleMedium) }
+        items(sessions, key = { "focus-${it.id}" }) { row ->
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(row.dateKey, style = type.labelLarge, color = palette.onSurfaceVariant)
+                FocusCard(row, vm)
             }
         }
-        key(habit.id, today) {
-            val trend by remember { vm.done.trend(habit.id, today) }.collectAsState(null)
-            trend?.let { stats ->
-                LazyColumn(contentPadding = listPadding, verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    item { TrendPanel(stats) }
-                    item { Text("历史记录  ${stats.records.size}", style = type.titleMedium) }
-                    items(stats.records, key = { it.id }) { record ->
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text(record.dateKey, style = type.labelLarge, color = palette.onSurfaceVariant)
-                            RecordCard(record, habit) { edit(record) }
-                        }
-                    }
-                }
+        if (records.isNotEmpty()) item { Text("完成记录", style = type.titleMedium) }
+        items(records, key = { it.id }) { row ->
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(row.dateKey, style = type.labelLarge, color = palette.onSurfaceVariant)
+                RecordCard(row, habits.find { it.id == row.habitId }, byId[row.sourceFocusId]) { edit(row) }
             }
         }
     }
 }
 
 @Composable
-private fun TrendPanel(stats: HabitTrend) {
-    val bars = stats.daily
+private fun TrendPanel(today: LocalDate, records: List<DoneRecord>, sessions: List<FocusSession>) {
+    val minutes = sessions.isNotEmpty()
+    val unit = if (minutes) "分钟" else "件"
+    val bars = remember(today, records, sessions) {
+        val totals = sessions.groupBy { it.dateKey }.mapValues { (_, group) -> group.sumOf { it.actualSeconds.toLong() } / 60.0 }
+        val counts = records.groupingBy { it.dateKey }.eachCount()
+        List(30) { index ->
+            val date = today.minusDays(29L - index).toString()
+            if (minutes) totals[date] ?: 0.0 else counts[date]?.toDouble() ?: 0.0
+        }
+    }
     val peak = bars.maxOrNull() ?: 0.0
     val ink = palette.primary
     val line = palette.outlineVariant
     Panel {
-        Text("累计活跃 ${stats.activeDays} 天   ·   贡献 ${stats.contribution.fixed()} 分", style = type.titleMedium)
-        val amounts = stats.totals.entries.joinToString("  ·  ") { (unit, value) -> "${value.display()} $unit" }
-        Text(if (amounts.isBlank()) "还没有记录" else "累计  $amounts", color = ink, style = type.titleLarge)
+        Text("累计专注 ${sessions.sumOf { it.actualSeconds.toLong() } / 60} 分钟  ·  完成 ${records.size} 件",
+            style = type.titleMedium, color = ink)
         HorizontalDivider()
-        Text("近 30 天投入  ·  ${stats.unit}", style = type.labelLarge)
-        Canvas(Modifier.fillMaxWidth().height(108.dp).semantics { contentDescription = "近 30 天趋势，最高 ${peak.display()} ${stats.unit}" }) {
+        Text("近 30 天投入  ·  $unit", style = type.labelLarge)
+        Canvas(Modifier.fillMaxWidth().height(108.dp).semantics { contentDescription = "近 30 天趋势，最高 ${peak.toInt()} $unit" }) {
             val step = size.width / bars.size
             repeat(3) { i -> drawLine(line, Offset(0f, size.height * i / 2), Offset(size.width, size.height * i / 2)) }
             bars.forEachIndexed { i, value ->
@@ -265,16 +255,18 @@ private fun TrendPanel(stats: HabitTrend) {
 
 @Composable
 private fun Reflections(vm: TodayViewModel) {
-    val rows by remember { vm.done.reflections() }.collectAsState(emptyList())
+    val rows by vm.done.journal.collectAsState(emptyList())
     LazyColumn(contentPadding = listPadding, verticalArrangement = Arrangement.spacedBy(12.dp)) {
         if (rows.isEmpty()) item {
-            Text("记下的一句话收获或卡点，会按日期留在这里。", color = palette.onSurfaceVariant)
+            Text("专注心得与随手记里的收获会按时间留在这里。", color = palette.onSurfaceVariant)
         }
-        items(rows, key = { it.id }) { record ->
+        items(rows) { entry ->
             Panel {
-                Text(record.dateKey, color = palette.primary, style = type.labelLarge)
-                Text(record.title, style = type.titleMedium)
-                Text(record.feynmanReflection, style = type.bodyLarge)
+                val time = entry.start?.let { "${localTime(it)}–${localTime(entry.time)}" } ?: localTime(entry.time)
+                Text("${entry.dateKey}  ·  $time", color = palette.primary, style = type.labelLarge)
+                val name = if (entry.start == null) "费曼复盘" else "专注心得"
+                Text(listOf(name, entry.tag).filter { it.isNotBlank() }.joinToString(" · "), style = type.titleMedium)
+                Text(entry.text, style = type.bodyLarge)
             }
         }
     }

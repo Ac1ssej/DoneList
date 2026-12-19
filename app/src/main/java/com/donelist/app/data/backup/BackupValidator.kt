@@ -1,7 +1,11 @@
 package com.donelist.app.data.backup
 
 import com.donelist.app.domain.engine.ActionScoreConfig as C
+import com.donelist.app.data.local.entity.DoneRecord
+import com.donelist.app.data.local.entity.FocusSession
+import com.donelist.app.domain.engine.GrowthMapEngine
 import com.donelist.app.domain.model.FocusMode
+import com.donelist.app.domain.model.FocusSource
 import com.donelist.app.domain.model.RecordMode
 import java.time.LocalDate
 import java.time.format.DateTimeParseException
@@ -13,15 +17,52 @@ object BackupValidator {
     private val fingerprint = Regex("[0-9a-fA-F]{32}")
     private val number = Regex("-?(0|[1-9][0-9]*)([.][0-9]+)?([eE][+-]?[0-9]+)?")
 
-    fun parse(text: String, localHabitIds: Set<String> = emptySet()): Backup {
-        val root = BackupSchemaMigrator.migrate(backupJson.parseToJsonElement(text).jsonObject)
+    fun parse(
+        text: String,
+        localHabitNames: Map<String, String> = emptyMap(),
+        localFocus: Map<String, FocusSession> = emptyMap(),
+        localRecords: Map<String, DoneRecord> = emptyMap(),
+        localLandmarks: Set<String> = emptySet()
+    ): Backup {
+        val root = BackupSchemaMigrator.migrate(backupJson.parseToJsonElement(text).jsonObject, localHabitNames)
         val backup = backupJson.decodeFromJsonElement<Backup>(root)
         require(backup.appPackage == APP_PACKAGE && backup.appVersionName.isNotBlank())
         require(backup.exportedAt >= 0)
         // Reject missing row fields (especially generated IDs) and quoted numeric/boolean values.
         checkShape(root, backupJson.encodeToJsonElement(backup))
-        validate(backup.data, localHabitIds)
+        validate(backup.data, localHabitNames.keys)
+        checkLinks(backup.data, localFocus, localRecords)
+        val nodes = backup.data.unlockedLandmarks
+        val ids = nodes.map { it.nodeId }.toSet()
+        require(ids.size == nodes.size)
+        val unlocked = ids + localLandmarks
+        for (row in nodes) {
+            val node = requireNotNull(GrowthMapEngine.nodes[row.nodeId])
+            require(row.costStamps == node.costStamps && row.unlockedAt >= 0 &&
+                row.xpSnapshot >= 0 && row.focusMinutesSnapshot >= 0)
+            // The fixed graph is acyclic. Every paid node needs a path back to camp.
+            require(node.parents.isEmpty() || node.parents.any { it in unlocked })
+        }
         return backup
+    }
+
+    private fun checkLinks(
+        data: BackupData, localFocus: Map<String, FocusSession>, localRecords: Map<String, DoneRecord>
+    ) {
+        val sessions = localFocus.toMutableMap()
+        for (row in data.focusSessions) {
+            if (row.updatedAt > (sessions[row.id]?.updatedAt ?: -1)) sessions[row.id] = row
+        }
+        fun check(record: DoneRecord) {
+            val id = record.sourceFocusId ?: return
+            require(sessions[id]?.dateKey == record.dateKey) { "完成记录与来源专注必须存在且同日" }
+        }
+        val incoming = data.doneRecords.associateBy { it.id }
+        data.doneRecords.forEach(::check)
+        // A winning focus move must not strand a local child that survives this merge.
+        localRecords.values.forEach {
+            if (it.updatedAt >= (incoming[it.id]?.updatedAt ?: -1)) check(it)
+        }
     }
 
     private fun checkShape(input: JsonElement, encoded: JsonElement) {
@@ -86,7 +127,11 @@ object BackupValidator {
         }
         for (session in focusSessions) with(session) {
             date(dateKey)
+            require(revision > 0)
+            require(aiIntensity in C.EFFICIENCY_MIN..C.EFFICIENCY_MAX)
+            require(aiIntensityReason.codePointCount(0, aiIntensityReason.length) <= 40)
             require(actualSeconds >= C.MIN_VALID_FOCUS_SECONDS && pauseCount >= 0 && resetCount >= 0)
+            if (source == FocusSource.MANUAL) require(actualSeconds <= 28800)
             if (mode == FocusMode.STOPWATCH) require(plannedSeconds == 0)
             else require(plannedSeconds >= actualSeconds)
             require(efficiencyFactor in C.EFFICIENCY_MIN..C.EFFICIENCY_MAX)
@@ -104,6 +149,8 @@ object BackupValidator {
             date(log.dateKey)
             require(log.createdAt >= 0)
         }
+        require(hiddenTags.distinctBy { it.tag.trim() }.size == hiddenTags.size)
+        require(hiddenTags.all { it.tag.isNotBlank() && it.hiddenAt >= 0 })
         with(preferences) {
             require(aiModel.isNotBlank() && aiBaseUrl.isNotBlank())
             require(defaultFocusMinutes > 0 && pomodoroBreakMinutes > 0)

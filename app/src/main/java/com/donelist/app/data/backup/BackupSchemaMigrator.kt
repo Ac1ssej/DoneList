@@ -3,15 +3,58 @@ package com.donelist.app.data.backup
 import kotlinx.serialization.json.*
 
 object BackupSchemaMigrator {
-    fun migrate(root: JsonObject): JsonObject {
+    fun migrate(root: JsonObject, localHabitNames: Map<String, String> = emptyMap()): JsonObject {
         val version = root["backupSchemaVersion"]?.jsonPrimitive
         require(version != null && !version.isString && version.content.matches(Regex("[1-9][0-9]*"))) {
             "缺少有效备份版本"
         }
-        // Version 1 is the first published format. Add each older-to-newer step here.
-        return when (version.intOrNull) {
-            BACKUP_SCHEMA_VERSION -> root
-            else -> throw IllegalArgumentException("请先升级新版 App 后再导入")
+        if (version.intOrNull == BACKUP_SCHEMA_VERSION) return root
+        require(version.intOrNull == 1) { "请先升级新版 App 后再导入" }
+
+        val data = requireNotNull(root["data"]).jsonObject
+        fun rows(key: String) = requireNotNull(data[key]).jsonArray.map { it.jsonObject }
+        val names = localHabitNames + rows("habits").associate {
+            requireNotNull(it["id"]).jsonPrimitive.content to requireNotNull(it["name"]).jsonPrimitive.content
         }
+        val records = rows("doneRecords").map { row ->
+            row.extend {
+                put("tag", names[row["habitId"]?.jsonPrimitive?.contentOrNull].orEmpty())
+                put("sourceFocusId", JsonNull)
+                put("isAiExtracted", false)
+                put("userEdited", false)
+            }
+        }
+        val sessions = rows("focusSessions").map { row ->
+            val normalized = if (row["mode"] == JsonPrimitive("POMODORO"))
+                JsonObject(row + ("mode" to JsonPrimitive("COUNTDOWN"))) else row
+            normalized.extend {
+                put("reflection", "")
+                put("aiIntensity", 1.0)
+                put("aiIntensityReason", "")
+                put("intensityLocked", false)
+                put("source", "TIMER")
+                put("extractionStatus", "NONE")
+                put("revision", 1)
+            }
+        }
+        val preferences = requireNotNull(data["preferences"]).jsonObject.extend {
+            put("colorPalette", "EMERALD")
+            put("countdownBreakReminder", false)
+        }
+        val migrated = data.extend {
+            put("unlockedLandmarks", JsonArray(emptyList()))
+            put("hiddenTags", JsonArray(emptyList()))
+        }
+        return JsonObject(root + mapOf(
+            "backupSchemaVersion" to JsonPrimitive(BACKUP_SCHEMA_VERSION),
+            "data" to JsonObject(migrated + mapOf("doneRecords" to JsonArray(records),
+                "focusSessions" to JsonArray(sessions), "preferences" to preferences))
+        ))
+    }
+
+    private fun JsonObject.extend(fields: JsonObjectBuilder.() -> Unit): JsonObject {
+        val additions = buildJsonObject(fields)
+        require(additions.keys.none { it in this }) { "备份字段与版本不匹配" }
+        return JsonObject(this + additions)
     }
 }

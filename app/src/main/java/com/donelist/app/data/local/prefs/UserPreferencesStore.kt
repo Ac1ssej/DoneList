@@ -5,6 +5,7 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.*
 import androidx.datastore.preferences.preferencesDataStore
 import com.donelist.app.domain.model.AiMode
+import com.donelist.app.domain.model.ColorPalette
 import com.donelist.app.domain.model.ThemeMode
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -26,7 +27,9 @@ data class UserPreferences(
     val pomodoroBreakMinutes: Int = 5,
     val focusSoundEnabled: Boolean = true,
     val focusVibrateEnabled: Boolean = true,
-    val lastAutoBackupDate: String? = null
+    val lastAutoBackupDate: String? = null,
+    val colorPalette: ColorPalette = ColorPalette.EMERALD,
+    val countdownBreakReminder: Boolean = false
 )
 
 class UserPreferencesStore(private val store: DataStore<Preferences>) {
@@ -34,7 +37,7 @@ class UserPreferencesStore(private val store: DataStore<Preferences>) {
 
     private val settings = stringPreferencesKey("settings")
     private val apiKey = stringPreferencesKey("ai_api_key")
-    private val json = Json { encodeDefaults = true }
+    private val json = Json { encodeDefaults = true; ignoreUnknownKeys = true }
 
     private fun read(row: Preferences): UserPreferences {
         val prefs = row[settings]?.let { json.decodeFromString<UserPreferences>(it) } ?: UserPreferences()

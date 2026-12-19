@@ -1,54 +1,61 @@
 package com.donelist.app.domain.engine
 
 data class Landmark(
-    val name: String,
-    val threshold: Long,
-    val commemoration: String,
-    val unlocked: Boolean = false
+    val nodeId: String, val name: String, val parents: List<String> = emptyList(),
+    val costStamps: Int = if (parents.isEmpty()) 0 else 1,
+    val unlocked: Boolean = false, val canUnlock: Boolean = false
 )
 
 data class GrowthProgress(
-    val xp: Long,
-    val current: Landmark,
-    val next: Landmark,
-    val remaining: Long,
-    val progress: Float,
-    val stations: List<Landmark>,
-    val ring: Long
+    val xp: Long, val stations: List<Landmark>, val earnedStamps: Int, val spentStamps: Int,
+    val availableStamps: Int, val ring: Long, val remaining: Long, val progress: Float
 )
 
 object GrowthMapEngine {
-    private val landmarks = listOf(
-        Landmark("启程营地", 0, "旅程从这里开始。记下第一件做成的小事。"),
-        Landmark("晨光林径", 120, "晨光落在小径上，身后已有了自己的足迹。"),
-        Landmark("静溪渡口", 320, "回望来路，细小的积累已汇成溪流。"),
-        Landmark("苔石高台", 650, "在长满青苔的石阶上歇一歇，看看走过的路。"),
-        Landmark("松风驿站", 1100, "松风穿过驿站，这里留着一段坚持的记录。"),
-        Landmark("观星山脊", 1700, "站上山脊，第一次看清远处的星群。"),
-        Landmark("云海栈道", 2500, "穿过云层，曾经仰望的山峰已在脚下。"),
-        Landmark("极光观测站", 3500, "点点微光连成了夜空里的一道极光。"),
-        Landmark("苍穹灯塔", 4800, "灯塔亮起，过去的每一次投入都有迹可循。"),
-        Landmark("无垠星原", 6500, "十座地标已全部点亮，下一程沿星轨出发。")
-    )
+    val thresholds = listOf(80L, 200L, 360L, 560L, 820L, 1140L, 1520L, 1980L, 2520L, 3150L, 3900L, 4800L)
+    private const val RING_XP = 1500L
+    val nodes = listOf(
+        Landmark("camp_start", "启程营地"),
+        Landmark("trail_dawn", "晨光林径", listOf("camp_start")),
+        Landmark("mountain_study", "迷雾书斋", listOf("trail_dawn")),
+        Landmark("mountain_steps", "静思石阶", listOf("mountain_study")),
+        Landmark("mountain_ridge", "观星山脊", listOf("mountain_steps")),
+        Landmark("valley_ferry", "静溪渡口", listOf("trail_dawn")),
+        Landmark("valley_bridge", "苔石长桥", listOf("valley_ferry")),
+        Landmark("valley_station", "松风驿站", listOf("valley_bridge")),
+        Landmark("corridor_pavilion", "微光笔亭", listOf("trail_dawn")),
+        Landmark("corridor_echo", "回声石窟", listOf("corridor_pavilion")),
+        Landmark("corridor_aurora", "极光观测站", listOf("corridor_echo")),
+        Landmark("summit_beacon", "苍穹灯塔", listOf("mountain_ridge", "valley_station", "corridor_aurora")),
+        Landmark("summit_starfield", "无垠星原", listOf("summit_beacon")),
+        Landmark("secret_lantern", "沉潜灯塔"),
+        Landmark("secret_monolith", "思辨石碑"),
+        Landmark("secret_peak", "破晓峰巅")
+    ).associateBy { it.nodeId }
 
-    private const val RING_XP = 2000L
-
-    internal fun star(number: Long, unlocked: Boolean): Landmark {
-        val start = landmarks.last().threshold
-        val threshold = if (number > (Long.MAX_VALUE - start) / RING_XP) Long.MAX_VALUE else start + number * RING_XP
-        return Landmark("星途 · 第 ${number} 环", threshold, "从无垠星原出发，沿星轨走完第 ${number} 环。", unlocked)
-    }
-
-    fun calculate(totalAction: Long, activeDays: Int): GrowthProgress {
-        val bonus = activeDays.coerceAtLeast(0) * 15L
-        val xp = totalAction.coerceIn(0, Long.MAX_VALUE - bonus) + bonus
-        val stations = landmarks.map { it.copy(unlocked = xp >= it.threshold) }
-        val index = stations.indexOfLast { it.unlocked }
-        val ring = (xp - stations.last().threshold).coerceAtLeast(0) / RING_XP
-        val current = if (ring > 0) star(ring, true) else stations[index]
-        val next = stations.getOrNull(index + 1) ?: star(ring + 1, false)
-        val span = if (index == stations.lastIndex) RING_XP else next.threshold - current.threshold
-        val earned = xp - current.threshold
-        return GrowthProgress(xp, current, next, span - earned, earned.toFloat() / span, stations, ring)
+    fun calculate(
+        totalGrowthXp: Long, unlockedIds: Set<String> = emptySet(),
+        focusMinutes: Long = 0, reflections: Int = 0, bestScore: Int = 0
+    ): GrowthProgress {
+        val xp = totalGrowthXp.coerceAtLeast(0)
+        val unlocked = unlockedIds + "camp_start"
+        val earned = thresholds.count { xp >= it }
+        val spent = unlocked.sumOf { nodes.getValue(it).costStamps }
+        val available = (earned - spent).coerceAtLeast(0)
+        val stations = nodes.values.map { node ->
+            val lit = node.nodeId in unlocked
+            val eligible = when (node.nodeId) {
+                "secret_lantern" -> focusMinutes >= 600
+                "secret_monolith" -> reflections >= 10
+                "secret_peak" -> bestScore >= 80
+                else -> available >= node.costStamps && node.parents.any { it in unlocked }
+            }
+            node.copy(unlocked = lit, canUnlock = !lit && eligible)
+        }
+        val ring = (xp - thresholds.last()).coerceAtLeast(0) / RING_XP
+        val previous = (thresholds.getOrNull(earned - 1) ?: 0L) + ring * RING_XP
+        val span = thresholds.getOrNull(earned)?.minus(previous) ?: RING_XP
+        val progress = xp - previous
+        return GrowthProgress(xp, stations, earned, spent, available, ring, span - progress, progress.toFloat() / span)
     }
 }

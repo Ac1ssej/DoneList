@@ -15,6 +15,7 @@ import com.donelist.app.domain.engine.RealtimeSummaryCoordinator
 import com.donelist.app.data.backup.BackupImportCoordinator
 import com.donelist.app.data.backup.BackupRepository
 import com.donelist.app.data.local.DoneListDatabase
+import com.donelist.app.data.local.MIGRATION_1_2
 import com.donelist.app.data.local.prefs.ActiveFocusStore
 import com.donelist.app.data.local.prefs.UserPreferencesStore
 import kotlinx.coroutines.*
@@ -22,7 +23,8 @@ import kotlinx.coroutines.flow.*
 
 class AppContainer(private val context: Context) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    val database = Room.databaseBuilder(context, DoneListDatabase::class.java, "donelist.db").build()
+    val database = Room.databaseBuilder(context, DoneListDatabase::class.java, "donelist.db")
+        .addMigrations(MIGRATION_1_2).build()
     val preferences = UserPreferencesStore(context)
     val activeFocus = ActiveFocusStore(context)
     private val ai = HybridAiRouter(preferences::current)
@@ -33,7 +35,7 @@ class AppContainer(private val context: Context) {
     )
     val done = DoneRepository(database, ai, summaries, scope, imports.mutex, ::onDataChanged)
 
-    val focus = FocusRepository(database, activeFocus, imports.mutex, summaries,
+    val focus = FocusRepository(database, activeFocus, imports.mutex, summaries, ai, scope,
         { FocusTime.now(context) }, context::updateTimer, { context.remind(it, preferences.current()) }, ::onDataChanged)
 
     fun recoverTimer(visible: Boolean = false) = scope.launch { focus.recover(visible) }
@@ -60,6 +62,7 @@ class AppContainer(private val context: Context) {
 
     private suspend fun cancelPendingTasks() {
         done.cancelPending()
+        focus.cancelPending()
         summaries.cancelPending()
     }
 
