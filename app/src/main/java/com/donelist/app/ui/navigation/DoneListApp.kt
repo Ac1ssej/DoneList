@@ -9,6 +9,7 @@ import androidx.core.view.WindowCompat
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.AltRoute
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -28,6 +29,8 @@ import com.donelist.app.ui.growth.GrowthScreen
 import com.donelist.app.ui.review.ReviewScreen
 import com.donelist.app.ui.settings.SettingsScreen
 import com.donelist.app.ui.focus.FocusScreen
+import com.donelist.app.ui.blueprint.*
+import com.donelist.app.data.local.entity.PlanItem
 import com.donelist.app.ui.theme.DoneListTheme
 import com.donelist.app.ui.today.*
 import java.time.LocalDate
@@ -35,8 +38,8 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 private enum class Tab(val label: String, val icon: ImageVector) {
-    TODAY("今日", Icons.Outlined.CheckCircle), REVIEW("回顾", Icons.Outlined.CalendarMonth),
-    FOCUS("专注", Icons.Outlined.Timer), GROWTH("成长", Icons.Outlined.Spa)
+    TODAY("今日", Icons.Outlined.CheckCircle), BLUEPRINT("蓝图", Icons.AutoMirrored.Outlined.AltRoute),
+    FOCUS("专注", Icons.Outlined.Timer), REVIEW("回顾", Icons.Outlined.CalendarMonth), GROWTH("成长", Icons.Outlined.Spa)
 }
 
 @Composable
@@ -60,6 +63,8 @@ fun DoneListApp(currentDate: LocalDate, quickAdd: Int, vm: TodayViewModel = view
         })
         onDispose { context.unregisterReceiver(receiver) }
     }
+    var prefill by remember { mutableStateOf<PlanItem?>(null) }
+    val importing = entry?.destination?.route == "blueprint_import"
     val map = entry?.destination?.route == "growth_map"
     var picking by remember { mutableStateOf(false) }
     val settings = entry?.destination?.route == "settings"
@@ -91,27 +96,27 @@ fun DoneListApp(currentDate: LocalDate, quickAdd: Int, vm: TodayViewModel = view
             topBar = {
                 if (!map) Row(Modifier.fillMaxWidth().statusBarsPadding().padding(start = 20.dp, end = 8.dp),
                     verticalAlignment = Alignment.CenterVertically) {
-                    if (settings) IconButton(onClick = { nav.popBackStack() }) {
+                    if (settings || importing) IconButton(onClick = { nav.popBackStack() }) {
                         Icon(Icons.AutoMirrored.Outlined.ArrowBack, "返回")
                     }
-                    Text(if (settings) "设置与数据" else tab.label, style = MaterialTheme.typography.headlineSmall,
+                    Text(if (settings) "设置与数据" else if (importing) "导入周计划" else tab.label, style = MaterialTheme.typography.headlineSmall,
                         fontWeight = FontWeight.Bold)
-                    if (!settings && tab == Tab.TODAY) {
+                    if (!importing && !settings && tab == Tab.TODAY) {
                         Text(today.format(DateTimeFormatter.ofPattern("M 月 d 日  EEEE", Locale.CHINA)),
                             Modifier.padding(start = 12.dp), color = MaterialTheme.colorScheme.onSurfaceVariant,
                             style = MaterialTheme.typography.bodyMedium)
                     }
                     Spacer(Modifier.weight(1f))
-                    if (!settings) IconButton(onClick = { picking = true }, enabled = prefs != null) {
+                    if (!settings && !importing) IconButton(onClick = { picking = true }, enabled = prefs != null) {
                         Icon(Icons.Outlined.Palette, "调色盘")
                     }
-                    if (!settings) IconButton(onClick = { nav.navigate("settings") }, enabled = prefs != null) {
+                    if (!settings && !importing) IconButton(onClick = { nav.navigate("settings") }, enabled = prefs != null) {
                         Icon(Icons.Outlined.Settings, "设置")
                     }
                 }
             },
             bottomBar = {
-                if (!settings && !map) NavigationBar(containerColor = MaterialTheme.colorScheme.surface, tonalElevation = 0.dp) {
+                if (!importing && !settings && !map) NavigationBar(containerColor = MaterialTheme.colorScheme.surface, tonalElevation = 0.dp) {
                     Tab.entries.forEach { item ->
                         NavigationBarItem(
                             selected = item == tab, icon = { Icon(item.icon, null) }, label = { Text(item.label) },
@@ -130,7 +135,7 @@ fun DoneListApp(currentDate: LocalDate, quickAdd: Int, vm: TodayViewModel = view
                 }
             },
             floatingActionButton = {
-                if (!settings && !map && tab == Tab.TODAY) FloatingActionButton(
+                if (!importing && !settings && !map && tab == Tab.TODAY) FloatingActionButton(
                     onClick = { adding = true }, containerColor = MaterialTheme.colorScheme.primary
                 ) { Icon(Icons.Outlined.Add, "随手记") }
             }
@@ -145,7 +150,17 @@ fun DoneListApp(currentDate: LocalDate, quickAdd: Int, vm: TodayViewModel = view
                 composable(Tab.REVIEW.name) { ReviewScreen(today, vm) }
                 composable(Tab.GROWTH.name) { GrowthScreen(today, vm) { nav.navigate("growth_map") } }
                 composable("growth_map") { GrowthMapScreen(today, vm) { nav.popBackStack() } }
-                composable(Tab.FOCUS.name) { prefs?.let { FocusScreen(today, it, vm) } }
+                composable(Tab.BLUEPRINT.name) {
+                    BlueprintScreen(today, vm, { nav.navigate("blueprint_import") }) { selected ->
+                        prefill = selected
+                        nav.navigate(Tab.FOCUS.name) { popUpTo(Tab.TODAY.name) }
+                    }
+                }
+                composable("blueprint_import") { BlueprintImportScreen(vm) { nav.popBackStack() } }
+                composable(Tab.FOCUS.name) {
+                    prefs?.let { FocusScreen(today, it, vm, prefill) }
+                    DisposableEffect(Unit) { onDispose { prefill = null } }
+                }
                 composable("settings") { prefs?.let { SettingsScreen(it, vm) } }
             }
         }

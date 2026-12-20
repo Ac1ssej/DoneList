@@ -45,9 +45,9 @@ class MigrationTest {
             sql.execSQL("INSERT INTO streak_shield_logs VALUES ('2026-01-09',1,3)")
         }
         val db = Room.databaseBuilder(context, DoneListDatabase::class.java, name).allowMainThreadQueries()
-            .addMigrations(MIGRATION_1_2).build()
+            .addMigrations(MIGRATION_1_2, MIGRATION_2_3).build()
         try {
-                assertEquals(2, db.openHelper.writableDatabase.version)
+                assertEquals(3, db.openHelper.writableDatabase.version)
                 assertTrue(db.habits().all().single().isArchived)
                 val records = db.doneRecords().all()
                 assertEquals(listOf("已归档", ""), records.map { it.tag })
@@ -69,6 +69,49 @@ class MigrationTest {
                 assertEquals("2026-01-09", db.shieldLogs().all().single().dateKey)
                 assertTrue(db.tags().all().isEmpty() && db.landmarks().all().isEmpty())
             } finally {
+            db.close()
+            context.deleteDatabase(name)
+        }
+    }
+
+    @Test fun nativeV2SchemaRetainsLocksAndScores() = runBlocking {
+        val context = RuntimeEnvironment.getApplication()
+        val name = "v2.db"
+        val schema = File("schemas/${DoneListDatabase::class.java.name}/2.json")
+        val v2 = Json.parseToJsonElement(schema.readText()).jsonObject.getValue("database").jsonObject
+        context.openOrCreateDatabase(name, 0, null).use { sql ->
+            for (table in v2.getValue("entities").jsonArray.map { it.jsonObject }) {
+                val tableName = table.getValue("tableName").jsonPrimitive.content
+                fun create(definition: JsonObject) = sql.execSQL(definition.getValue("createSql")
+                    .jsonPrimitive.content.replace("\${TABLE_NAME}", tableName))
+                create(table)
+                table["indices"]?.jsonArray?.forEach { create(it.jsonObject) }
+            }
+            v2.getValue("setupQueries").jsonArray.forEach { sql.execSQL(it.jsonPrimitive.content) }
+            sql.version = 2
+            sql.execSQL("""INSERT INTO focus_sessions VALUES
+                ('f','2026-01-10','COUNTDOWN','数学',1500,901,1,2,'STEADY',0.9,0,901000,901001,
+                 '推导',1.2,'独立',1,'TIMER','DONE',5)""")
+            sql.execSQL("""INSERT INTO done_records VALUES
+                ('a','2026-01-10',NULL,'题目','','','QUANTIFIABLE',1,'题',1,NULL,1,0,'HABIT_DEFAULT','',20,1,1,2,'数学','f',1,1)""")
+            sql.execSQL("""INSERT INTO daily_summaries VALUES
+                ('2026-01-10',1,87,40,901,0.95,3.2,1,'旧正文','USER_EDITED',1,NULL,'',42)""")
+            sql.execSQL("INSERT INTO hidden_tags VALUES ('数学', 8)")
+            sql.execSQL("INSERT INTO unlocked_landmarks VALUES ('camp_start',1,0,0,0)")
+        }
+        val db = Room.databaseBuilder(context, DoneListDatabase::class.java, name).allowMainThreadQueries()
+            .addMigrations(MIGRATION_2_3).build()
+        try {
+            val focus = db.focusSessions().all().single()
+            assertTrue(focus.intensityLocked && focus.revision == 5L && !focus.planMatchLocked)
+            assertNull(focus.planItemId)
+            val record = db.doneRecords().all().single()
+            assertTrue(record.userEdited && record.sourceFocusId == focus.id)
+            assertEquals("[]", record.matchedSubstepsJson)
+            assertEquals(87, db.dailySummaries().all().single().actionScore)
+            assertEquals("数学", db.tags().all().single().tag)
+            assertEquals("camp_start", db.landmarks().all().single().nodeId)
+        } finally {
             db.close()
             context.deleteDatabase(name)
         }

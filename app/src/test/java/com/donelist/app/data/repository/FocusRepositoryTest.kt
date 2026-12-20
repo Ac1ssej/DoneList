@@ -6,13 +6,15 @@ import androidx.room.Room
 import com.donelist.app.data.ai.*
 import com.donelist.app.data.backup.*
 import com.donelist.app.data.local.DoneListDatabase
-import com.donelist.app.data.local.entity.FocusSession
+import com.donelist.app.data.local.entity.*
 import com.donelist.app.data.local.prefs.*
 import com.donelist.app.data.local.prefs.ActiveFocus.Phase
 import com.donelist.app.domain.engine.*
 import com.donelist.app.domain.model.*
 import java.io.File
 import java.time.*
+import okhttp3.ResponseBody.Companion.toResponseBody
+import kotlinx.serialization.encodeToString
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.sync.withLock
@@ -495,5 +497,102 @@ class FocusRepositoryTest {
         assertEquals(row.aiIntensity, session().aiIntensity, 0.0)
         assertEquals(offline, records())
         assertEquals(stats, db.dailySummaries().all().single())
+    }
+
+    private suspend fun installPlan(): PlanItem {
+        val p = WeeklyPlan(sourceKey = "a", sourceLabel = "研究", weekStart = day, weekEnd = day, createdAt = 1)
+        val item = PlanItem(planId = p.id, code = "CS-4", title = "补码", tag = "研究",
+            substepsJson = """["补码"]""", createdAt = 1)
+        db.plans().save(listOf(p))
+        db.plans().saveItems(listOf(item))
+        return item
+    }
+
+    @Test fun lockedUnbindInvalidatesResponseAndKeepsEditedChildAndScore() = runBlocking {
+        val item = installPlan()
+        enableOnline()
+        val s = focus.addManualSession(LocalDate.parse(day), LocalTime.of(8,0), LocalTime.of(8,25),
+            "研究","推导补码。实现接口",planItemId = item.id)
+        val call = request()
+        assertEquals(item.id, call.input.boundPlanItem?.id)
+        assertTrue(call.input.candidatePlanItems.isEmpty())
+        assertTrue(records().all { it.planItemId == item.id && "补码" in it.matchedSubstepsJson })
+        val protected = records().first().copy(userEdited = true)
+        db.doneRecords().save(listOf(protected))
+        val summary = db.dailySummaries().all().single()
+        focus.bindPlanItem(s.id, null)
+        call.finish("旧评估")
+        assertTrue(session().planMatchLocked && session().planItemId == null)
+        assertEquals(ExtractionStatus.DONE, session().extractionStatus)
+        assertEquals(protected, records().first { it.userEdited })
+        assertNull(records().first { !it.userEdited }.planItemId)
+        assertEquals(summary.actionScore, db.dailySummaries().all().single().actionScore)
+        focus.saveReflection(s.id, "复习补码")
+        val unbound = request()
+        assertTrue(unbound.input.candidatePlanItems.isEmpty())
+        unbound.finish("复习")
+        assertNull(session().planItemId)
+    }
+
+    @Test fun staleCandidatesAndTimerDeletionCannotChangeScoreOrLeavePending() = runBlocking {
+        val item = installPlan()
+        enableOnline()
+        val s = manual("推导补码")
+        val call = request()
+        assertEquals(item.id, s.planItemId)
+        db.plans().saveItems(listOf(item.copy(title = "新任务", updatedAt = 2)))
+        val before = records()
+        call.finish("过期")
+        assertEquals(ExtractionStatus.DONE, session().extractionStatus)
+        assertEquals(before, records())
+        focus.start(FocusMode.COUNTDOWN,1,"研究",planItemId = item.id)
+        assertTrue(store.current()!!.planMatchLocked)
+        PlanRepository(db,gate.mutex,{ store.current()?.planItemId }) {}.deleteItem(item.id)
+        advance(60000)
+        focus.finish()
+        val timer = db.focusSessions().all().single { it.id != s.id }
+        assertNull(timer.planItemId)
+        assertFalse(timer.planMatchLocked)
+    }
+
+    @Test fun fullSetIsMatchedBeforeTruncationAndSummaryContainsCumulativeProgress() = runBlocking {
+        val item = installPlan()
+        val extra = (1..40).map { item.copy(id = "x$it", code = "CS-X$it", title = "其他",
+            difficultyContext = "难".repeat(150), priority = PlanPriority.MUST, substepsJson = """["${"多".repeat(120)}"]""") }
+        db.plans().saveItems(extra)
+        enableOnline()
+        val row = manual("推导了 CS-4 的补码")
+        val input = request().input
+        assertEquals(item.id, input.candidatePlanItems.first().id)
+        assertTrue(input.candidatePlanItems.size <= 25)
+        assertTrue(kotlinx.serialization.json.Json.encodeToString(input.candidatePlanItems).toByteArray().size <= 16384)
+        assertEquals(item.id, row.planItemId)
+        val context = summaries.context(day)
+        assertEquals("CS-4",context.focus.single().planCode)
+        assertEquals("CS-4",context.tasks.single().planCode)
+        assertTrue("25/60" in OfflineAiEngine.generateDailySummary(context).text)
+        focus.cancelPending()
+    }
+
+    @Test fun httpRetryCommitsExactlyOneFinalVersion() = runBlocking {
+        enableOnline()
+        val calls = java.util.concurrent.atomic.AtomicInteger()
+        val body = """{"intensity":1.2,"intensityReason":"正常","matchedPlanItemId":null,"matchedSubsteps":[],
+            "extractedTasks":[{"title":"在线整理","detailNote":"","difficulty":1.1,"milestoneLevel":"KEY_NODE","reason":"整理"}]}"""
+        val client = okhttp3.OkHttpClient.Builder().addInterceptor {
+            val response = """{"choices":[{"finish_reason":"stop","message":{"content":${kotlinx.serialization.json.JsonPrimitive(body)}}}]}"""
+            okhttp3.Response.Builder().request(it.request()).protocol(okhttp3.Protocol.HTTP_1_1).message("test")
+                .code(if (calls.incrementAndGet() == 1) 503 else 200).body(response.toResponseBody()).build()
+        }.build()
+        val local = HybridAiRouter({ settings }, DeepSeekAiClient({ settings },client))
+        focus = FocusRepository(db,store,gate.mutex,summaries,local,scope,{ now },{ _,_ -> },{}, { changes++ })
+        manual("推导公式")
+        withTimeout(5000) { while (session().extractionStatus == ExtractionStatus.PENDING) delay(20) }
+        gate.mutex.withLock {
+            assertEquals(2,calls.get())
+            assertEquals(2,changes)
+            assertEquals("在线整理",records().single().title)
+            assertEquals(1L,session().revision)
+        }
     }
 }

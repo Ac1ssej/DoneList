@@ -67,22 +67,33 @@ class RealtimeSummaryCoordinator(
         jobs.joinAll()
     }
 
-    private suspend fun context(day: String): SummaryContext {
+    internal suspend fun context(day: String): SummaryContext {
         val week = db.dailySummaries().range(LocalDate.parse(day).minusDays(6).toString(), day)
         val today = week.find { it.dateKey == day }
         val sessions = db.focusSessions().forDay(day)
         val orders = sessions.mapIndexed { index, row -> row.id to index + 1 }.toMap()
+        val records = db.doneRecords().forDay(day)
+        val ids = (records.mapNotNull { it.planItemId } + sessions.mapNotNull { it.planItemId }).distinct()
+        val items = ids.mapNotNull { db.plans().item(it) }.associateBy { it.id }
+        val plans = db.plans().covering(day).map { plan ->
+            WeeklyPlanSummaryInput(plan.sourceLabel, plan.weekTheme, plan.weeklyContext,
+                items.values.filter { it.planId == plan.id }.map {
+                    PlanProgress(it.code, it.title, db.plans().seconds(it.id) / 60, it.estimatedMinutes)
+                })
+        }
         return SummaryContext(
-            day, db.doneRecords().forDay(day).map {
+            day, records.map {
                 ScoredTask(it.input(), it.difficultyScore, it.taskRawScore, localTime(it.completedAt),
-                    it.tag, it.sourceFocusId?.let(orders::get))
+                    it.tag, it.sourceFocusId?.let(orders::get),
+                    items[it.planItemId]?.code.orEmpty(), items[it.planItemId]?.title.orEmpty())
             },
             sessions.mapIndexed { index, row ->
                 FocusInput(row.mode, row.tag, row.actualSeconds, row.flowState, row.efficiencyFactor,
-                    index + 1, row.timeRange(), row.reflection, row.aiIntensity, row.source)
+                    index + 1, row.timeRange(), row.reflection, row.aiIntensity, row.source,
+                    items[row.planItemId]?.code.orEmpty(), items[row.planItemId]?.title.orEmpty())
             },
             today?.actionScore ?: 0, today?.focusEfficiency ?: 1.0, week.sumOf { it.actionScore } / 7.0,
-            week.count { StreakEngine.isActive(it.doneCount, it.focusTotalSeconds) }
+            week.count { StreakEngine.isActive(it.doneCount, it.focusTotalSeconds) }, plans
         )
     }
 

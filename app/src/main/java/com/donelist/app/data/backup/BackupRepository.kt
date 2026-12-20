@@ -50,7 +50,7 @@ class BackupRepository(
         return db.withTransaction {
             BackupData(db.habits().all(), db.doneRecords().all(), db.focusSessions().all(),
                 db.dailySummaries().all(), db.shieldLogs().all(), preferences,
-                db.landmarks().all(), db.tags().all())
+                db.landmarks().all(), db.tags().all(), db.plans().all(), db.plans().items())
         }
     }
 
@@ -84,10 +84,36 @@ class BackupRepository(
         }
     }
 
+    private fun <T> mergePlans(
+        rows: List<T>, remap: MutableMap<String, String>, key: (T) -> Pair<String, String>,
+        id: (T) -> String, time: (T) -> Long
+    ): List<T> {
+        require(rows.distinctBy { id(it) to key(it) }.size == rows.distinctBy(id).size) {
+            "同一 ID 对应多个蓝图条目"
+        }
+        return rows.groupBy(key).values.map { group ->
+            val winner = group.maxWith(compareBy(time, id))
+            group.forEach { remap[id(it)] = id(winner) }
+            winner
+        }
+    }
+
     private suspend fun applyData(
         data: BackupData, local: BackupData?,
         localRecords: Map<String, DoneRecord>, localFocus: Map<String, FocusSession>
     ) = with(db) {
+        val planIds = mutableMapOf<String, String>()
+        val itemIds = mutableMapOf<String, String>()
+        val tracks = mergePlans(local?.weeklyPlans.orEmpty() + data.weeklyPlans, planIds,
+            { it.sourceKey to it.weekStart }, WeeklyPlan::id, WeeklyPlan::updatedAt)
+        val items = mergePlans((local?.planItems.orEmpty() + data.planItems).map {
+            it.copy(planId = planIds.getValue(it.planId))
+        }, itemIds, { it.planId to it.code }, PlanItem::id, PlanItem::updatedAt)
+        // Compute both maps before changing any row. Room rolls back the entire replacement on failure.
+        plans().clearItems()
+        plans().clearPlans()
+        plans().save(tracks)
+        plans().saveItems(items)
         shieldLogs().clear()
         if (local == null) {
             dailySummaries().clear()
@@ -100,18 +126,32 @@ class BackupRepository(
         val localHabits = local?.habits.orEmpty().associateBy { it.id }
         habits().save(data.habits.filter { it.updatedAt > (localHabits[it.id]?.updatedAt ?: -1) })
         val changed = mutableSetOf<String>()
-        val newRecords = data.doneRecords.filter { it.updatedAt > (localRecords[it.id]?.updatedAt ?: -1) }
+        val newRecords = data.doneRecords.filter { it.winsMergeAgainst(localRecords[it.id]) }
         val newFocus = data.focusSessions.filter { it.updatedAt > (localFocus[it.id]?.updatedAt ?: -1) }
         for (row in newRecords) {
+            val old = localRecords[row.id]
+            if (old != null && old.dateKey == row.dateKey && old.sourceFocusId == row.sourceFocusId &&
+                old.habitId == row.habitId && old.recordMode == row.recordMode && old.quantity == row.quantity &&
+                old.difficultyScore == row.difficultyScore && old.referenceQuantitySnapshot == row.referenceQuantitySnapshot &&
+                old.milestoneLevel == row.milestoneLevel) continue
             changed += row.dateKey
             localRecords[row.id]?.let { changed += it.dateKey }
         }
         for (row in newFocus) {
+            val old = localFocus[row.id]
+            if (old != null && old.dateKey == row.dateKey && old.actualSeconds == row.actualSeconds &&
+                ActionScoreEngine.efficiency(old) == ActionScoreEngine.efficiency(row)) continue
             changed += row.dateKey
             localFocus[row.id]?.let { changed += it.dateKey }
         }
-        doneRecords().save(newRecords)
-        focusSessions().save(newFocus)
+        val records = localRecords + newRecords.associateBy { it.id }
+        val focus = localFocus + newFocus.associateBy { it.id }
+        doneRecords().save(records.values.map { row ->
+            row.copy(planItemId = row.planItemId?.let(itemIds::getValue))
+        }.filter { it != localRecords[it.id] })
+        focusSessions().save(focus.values.map { row ->
+            row.copy(planItemId = row.planItemId?.let(itemIds::getValue))
+        }.filter { it != localFocus[it.id] })
         focusSessions().settlePending()
 
         val nodes = local?.unlockedLandmarks.orEmpty().associateBy { it.nodeId }.toMutableMap()

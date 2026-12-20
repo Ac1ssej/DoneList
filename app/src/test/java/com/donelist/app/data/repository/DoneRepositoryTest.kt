@@ -396,7 +396,7 @@ class DoneRepositoryTest {
         val http = OkHttpClient.Builder().addInterceptor { chain ->
             chain.request().body!!.writeTo(buffer)
             Response.Builder().protocol(Protocol.HTTP_1_1).code(200).message("OK").request(chain.request())
-                .body("""{"choices":[{"message":{"content":"总结"}}]}""".toResponseBody()).build()
+                .body("""{"choices":[{"finish_reason":"stop","message":{"content":"总结"}}]}""".toResponseBody()).build()
         }.build()
         DeepSeekAiClient({ prefs }, http).generateDailySummary(context)
         val messages = Json.parseToJsonElement(buffer.readUtf8()).jsonObject.getValue("messages").jsonArray
@@ -436,5 +436,19 @@ class DoneRepositoryTest {
         }
         withTimeout(5000) { cancel.await() }
         assertTrue(old.isCompleted && next.isCompleted)
+    }
+
+    @Test fun standaloneTaskUsesActualTagAndDiscardsStalePlanEvaluation() = runBlocking {
+        val plan = WeeklyPlan(sourceKey = "s",sourceLabel = "研究",weekStart = day,weekEnd = day,createdAt = 1)
+        val item = PlanItem(planId = plan.id,code = "C",title = "补码",tag = "唯一标签",createdAt = 1)
+        db.plans().save(listOf(plan))
+        db.plans().saveItems(listOf(item))
+        repo.add(task.copy(tag = item.tag))
+        val pending = request()
+        val offline = saved()
+        assertEquals(item.id,offline.planItemId)
+        db.plans().saveItems(listOf(item.copy(isArchived = true)))
+        finish(pending)
+        assertEquals(offline,saved())
     }
 }

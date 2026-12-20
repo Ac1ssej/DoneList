@@ -7,7 +7,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
-import com.donelist.app.data.ai.DeepSeekAiClient
 import com.donelist.app.data.local.prefs.UserPreferences
 import com.donelist.app.domain.model.AiMode
 import com.donelist.app.ui.today.*
@@ -55,13 +54,19 @@ fun AiSettings(current: UserPreferences, vm: TodayViewModel) {
             label = { Text("模型") }, enabled = !testing)
         OutlinedTextField(key, { key = it; result = "" }, Modifier.fillMaxWidth(), singleLine = true,
             label = { Text("API Key") }, visualTransformation = PasswordVisualTransformation(), enabled = !testing)
+        val latest by vm.deepSeek.lastCall.collectAsState()
+        latest?.let {
+            val fallback = if (it.result != "成功" && it.type != "测试") "，已回退" else ""
+            Text("最近一次 · ${it.type} · ${it.elapsedMs} ms · ${it.attempts} 次 · ${it.result}$fallback",
+                color = palette.onSurfaceVariant, style = type.bodySmall)
+        }
         if (result.isNotEmpty()) Text(result, style = type.bodyMedium)
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             OutlinedButton(onClick = {
                 val config = draft()
                 testing = true
                 scope.launch {
-                    try { result = DeepSeekAiClient({ config }).testConnection().message }
+                    try { result = vm.deepSeek.probe(config).message }
                     finally { testing = false }
                 }
             }, enabled = valid && key.isNotBlank() && !testing) { Text(if (testing) "测试中…" else "测试连接") }

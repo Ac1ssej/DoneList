@@ -61,7 +61,7 @@ object BackupValidator {
         data.doneRecords.forEach(::check)
         // A winning focus move must not strand a local child that survives this merge.
         localRecords.values.forEach {
-            if (it.updatedAt >= (incoming[it.id]?.updatedAt ?: -1)) check(it)
+            if (incoming[it.id]?.winsMergeAgainst(it) != true) check(it)
         }
     }
 
@@ -102,6 +102,23 @@ object BackupValidator {
     private fun Double.positive() = isFinite() && this > 0.0
 
     private fun validate(data: BackupData, localHabitIds: Set<String>) = with(data) {
+        val planIds = weeklyPlans.map { it.id }.toSet()
+        require(planIds.size == weeklyPlans.size && weeklyPlans.distinctBy { it.sourceKey to it.weekStart }.size == weeklyPlans.size)
+        for (p in weeklyPlans) with(p) {
+            date(weekStart)
+            date(weekEnd)
+            require(id.isNotBlank() && sourceKey.isNotBlank() && sourceLabel.isNotBlank())
+            require(weekEnd >= weekStart && (totalBudgetMinutes ?: 0) >= 0)
+        }
+        val itemIds = planItems.map { it.id }.toSet()
+        require(itemIds.size == planItems.size && planItems.distinctBy { it.planId to it.code }.size == planItems.size)
+        fun steps(raw: String) = Json.parseToJsonElement(raw).jsonArray.also { array ->
+            require(array.all { it is JsonPrimitive && it.isString })
+        }
+        for (i in planItems) with(i) {
+            require(id.isNotBlank() && planId in planIds && code.isNotBlank() && title.isNotBlank())
+            require(estimatedMinutes in 1..2880 && difficultyAnchor in 0.6..2.0 && steps(substepsJson).size <= 10)
+        }
         val habitsById = ids(habits.map { it.id }) + localHabitIds
         ids(doneRecords.map { it.id })
         ids(focusSessions.map { it.id })
@@ -115,6 +132,8 @@ object BackupValidator {
         }
         for (record in doneRecords) with(record) {
             date(dateKey)
+            require(planItemId == null || planItemId in itemIds)
+            steps(matchedSubstepsJson)
             require(habitId == null || habitId in habitsById) { "完成记录引用了不存在的习惯" }
             require(title.isNotBlank() && referenceQuantitySnapshot.positive())
             require(quantity?.positive() != false)
@@ -127,6 +146,8 @@ object BackupValidator {
         }
         for (session in focusSessions) with(session) {
             date(dateKey)
+            require(planItemId == null || planItemId in itemIds)
+            steps(matchedSubstepsJson)
             require(revision > 0)
             require(aiIntensity in C.EFFICIENCY_MIN..C.EFFICIENCY_MAX)
             require(aiIntensityReason.codePointCount(0, aiIntensityReason.length) <= 40)

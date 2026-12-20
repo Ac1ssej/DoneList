@@ -61,11 +61,11 @@ internal fun Segments(names: List<String>, current: Int, change: (Int) -> Unit) 
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-internal fun TagField(tag: String, vm: TodayViewModel, change: (String) -> Unit) {
+internal fun TagField(tag: String, vm: TodayViewModel, required: Boolean = false, change: (String) -> Unit) {
     val recent by vm.done.recentTags.collectAsState(emptyList())
     var hiding by remember { mutableStateOf<String?>(null) }
     OutlinedTextField(tag, change, Modifier.fillMaxWidth().testTag("tag"), singleLine = true,
-        label = { Text("标签（选填）") })
+        label = { Text(if (required) "标签" else "标签（选填）") })
     val matches = recent.filter { it.contains(tag.trim(), ignoreCase = true) }
     if (matches.isNotEmpty()) Row(Modifier.horizontalScroll(rememberScrollState()),
         horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -109,7 +109,7 @@ internal fun RecordEditor(day: String, old: DoneRecord?, vm: TodayViewModel, clo
     var supplement by remember { mutableStateOf(false) }
     val date = LocalDate.parse(day)
     if (supplement) {
-        ManualSessionSheet(date, vm, tag, listOf(title, reflection).filter { it.isNotBlank() }.joinToString("。"), close)
+        ManualSessionSheet(date, vm, tag, listOf(title, reflection).filter { it.isNotBlank() }.joinToString("。"), close = close)
         return
     }
     val heading = if (old != null) "编辑记录" else if (date == LocalDate.now()) "随手记" else "补记 · $day"

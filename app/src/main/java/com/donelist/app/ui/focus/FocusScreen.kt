@@ -27,7 +27,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.donelist.app.data.local.entity.FocusSession
+import com.donelist.app.data.local.entity.*
+import com.donelist.app.ui.blueprint.*
 import com.donelist.app.data.local.prefs.*
 import com.donelist.app.data.local.prefs.ActiveFocus.Phase
 import com.donelist.app.domain.model.*
@@ -55,7 +56,7 @@ internal fun MinutesDialog(title: String, initial: Int, close: () -> Unit, max: 
 }
 
 @Composable
-fun FocusScreen(today: LocalDate, prefs: UserPreferences, vm: TodayViewModel) {
+fun FocusScreen(today: LocalDate, prefs: UserPreferences, vm: TodayViewModel, prefill: PlanItem? = null) {
     val focus = vm.focus
     val active by focus.active.collectAsState(null)
     val rating by focus.rating.collectAsState()
@@ -90,7 +91,7 @@ fun FocusScreen(today: LocalDate, prefs: UserPreferences, vm: TodayViewModel) {
                 }
             }
         }
-        item { Timer(active, prefs, vm) }
+        item { Timer(active, prefs, vm, today, prefill) }
         item {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text("今日独立专注流水", style = type.titleMedium)
@@ -117,6 +118,7 @@ private fun ReflectionPrompt(row: FocusSession, vm: TodayViewModel) {
     val focus = vm.focus
     Panel {
         Text("刚才这段专注怎么样？", style = type.titleMedium)
+        SessionPlan(row, vm)
         ReflectionField(text) { text = it }
         Choices(flows, state) { state = if (it == state) -1 else it }
         Text("不选则由 AI 评估，手选后锁定强度。", style = type.bodySmall, color = palette.onSurfaceVariant)
@@ -150,6 +152,7 @@ internal fun FocusCard(row: FocusSession, vm: TodayViewModel) {
         Text(listOf(row.tag, "${row.actualSeconds / 60} 分 ${row.actualSeconds % 60} 秒",
             "强度 ${intensity.fixed()}×" + if (row.intensityLocked) " · 已锁定" else "")
             .filter(String::isNotBlank).joinToString("  ·  "), color = palette.primary, style = type.labelLarge)
+        SessionPlan(row, vm)
         if (row.reflection.isNotBlank()) Text(row.reflection, maxLines = 3, overflow = TextOverflow.Ellipsis)
         if (row.aiIntensityReason.isNotBlank()) Text(row.aiIntensityReason, color = palette.onSurfaceVariant, style = type.bodySmall)
         when (row.extractionStatus) {
@@ -190,13 +193,15 @@ internal fun FocusCard(row: FocusSession, vm: TodayViewModel) {
 }
 
 @Composable
-private fun Timer(timer: ActiveFocus?, prefs: UserPreferences, vm: TodayViewModel) {
+private fun Timer(timer: ActiveFocus?, prefs: UserPreferences, vm: TodayViewModel, today: LocalDate, prefill: PlanItem?) {
     val focus = vm.focus
     val context = LocalContext.current
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
     var mode by rememberSaveable { mutableStateOf(FocusMode.COUNTDOWN) }
     var minutes by rememberSaveable(prefs.defaultFocusMinutes) { mutableIntStateOf(prefs.defaultFocusMinutes.coerceIn(1, 240)) }
-    var tag by rememberSaveable { mutableStateOf("") }
+    var tag by rememberSaveable { mutableStateOf(prefill?.tag.orEmpty()) }
+    var planId by rememberSaveable { mutableStateOf(prefill?.id) }
+    var locked by rememberSaveable { mutableStateOf(prefill != null) }
     var customize by remember { mutableStateOf(false) }
     var confirm by remember(timer?.sessionId) { mutableStateOf(false) }
     val rest = timer?.phase == Phase.BREAK
@@ -206,6 +211,8 @@ private fun Timer(timer: ActiveFocus?, prefs: UserPreferences, vm: TodayViewMode
         if (timer != null && !rest) {
             mode = timer.mode
             tag = timer.tag
+            planId = null
+            locked = false
             if (!stopwatch) minutes = planned / 60
         }
     }
@@ -267,6 +274,11 @@ private fun Timer(timer: ActiveFocus?, prefs: UserPreferences, vm: TodayViewMode
                 }
             }
             TagField(tag, vm) { tag = it }
+            PlanChoice(today, vm, planId, locked) { item, lock ->
+                planId = item?.id
+                locked = lock
+                if (tag.isBlank()) tag = item?.tag.orEmpty()
+            }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Button(onClick = {
@@ -275,7 +287,8 @@ private fun Timer(timer: ActiveFocus?, prefs: UserPreferences, vm: TodayViewMode
                     permission.launch(Manifest.permission.POST_NOTIFICATIONS)
                 vm.submit {
                     when {
-                        timer == null -> focus.start(mode, minutes, tag, breakAfterFocus = prefs.countdownBreakReminder)
+                        timer == null -> focus.start(mode, minutes, tag, breakAfterFocus = prefs.countdownBreakReminder,
+                            planItemId = planId, planMatchLocked = locked)
                         timer.isRunning -> focus.pause()
                         else -> focus.resume()
                     }

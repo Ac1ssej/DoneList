@@ -18,6 +18,20 @@ object OfflineAiEngine : AiEngine {
 
     override suspend fun evaluateTask(input: TaskInput): TaskEvaluation {
         val text = input.title + " " + input.detailNote + " " + input.feynmanReflection
+        val plan = input.boundPlanItem ?: match(input.candidatePlanItems, text, input.tag)
+        if (plan != null) {
+            val evidence = achievements(text)
+            val steps = plan.evidence(evidence)
+            val effort = evidence.joinToString(" ").ifBlank { if (!negativeClause.containsMatchIn(text)) text else "" }
+            val delta = when {
+                listOf("题解","泛读","听课","整理","抄","浏览","回顾").any { it in effort } -> -0.16
+                listOf("证明","推导","闭卷","独立","排错","调试","手算","攻克").any { it in effort } -> 0.14
+                else -> 0.0
+            }
+            return TaskEvaluation((plan.difficultyAnchor + delta).coerceIn(0.6, 2.0), input.milestoneLevel,
+                "参考蓝图难度 ${plan.difficultyAnchor} 和实际推进".limitChars(40), DifficultySource.AI_OFFLINE,
+                plan.id, steps).sanitize(input)
+        }
         val topic = topics.maxBy { t -> t.words.count { it in text } }
         val hits = topic.words.filter { it in text }
         val effort = deep.firstOrNull { it in text }
@@ -35,9 +49,61 @@ object OfflineAiEngine : AiEngine {
 
     private val positive = listOf("投入", "专注", "顺利", "攻克", "跑通", "推导", "高效", "沉浸")
     private val negative = listOf("走神", "分心", "刷手机", "困", "卡壳", "低效", "断断续续")
-    private val split = Regex("[。；！？，、,;!?\\n]+|然后|并且|顺手|完成了")
-    private val feelings = Regex("今天|现在|这次|感觉|觉得|有点|非常|特别|很|挺|太|一直|我|了|好|真|啊|呀|的|" +
-        "开心|累|疲惫|焦虑|难过|烦|不错|状态|还行|一般|不太|没|不|卡壳很久|卡壳|断断续续|走神|分心|刷手机|困|投入|专注|顺利|高效|低效|沉浸")
+    private val action = Regex("完成|跑通|推导|证明|整理|学习|复习|实现|修正|修复|攻克|解决|突破|调试|排错|验证|复现|编写|写完|写了|写出|编译|背诵|背了|读完|读了|阅读|精读|看完|看了|刷了|做了|做完|练习|训练|测试|提交|通过|优化|重构|搭建|分析|总结|复盘|梳理|修改|更新|同步|记录|计算(?!机)|手算|默写|听完|听课|泛读|浏览|清理|打扫|跑步|运动|推进|学完|学了")
+    private val futureClause = Regex("打算|计划(?!$)|准备|将要|想要|明天|下次|稍后|接下来|以后|还要|待办|需要|等会|希望")
+    private val negativeClause = Regex("没|未能|尚未|未完成|未做|失败|不懂|不会|不能|无法|并未|没有|未证明|未通过|未解决|还未|不打算|卡在|卡住|卡点|卡壳|困难|只是提到|提及|提到|感觉|觉得|${futureClause.pattern}")
+    private val boundary = Regex("[，,、]|然后|并且|顺手|接着|以及|同时|和|并(?=${action.pattern})|但是|但")
+    private val intro = Regex("^(今天|这次|我|又|也|已经|独立|成功|终于|刚刚|顺利|还|继续|先|再|认真|闭卷|基本|主要|在[^，,]{1,12}下)*")
+
+    private fun achievements(text: String): List<String> {
+        val results = linkedSetOf<String>()
+        for (sentence in text.split(Regex("[。；！？;!?\\n]+"))) {
+            var current = ""
+            var blocked = false
+            var future = false
+            fun flush() {
+                if (current.isNotBlank()) results += current.removePrefix("完成了").trim()
+                current = ""
+            }
+            var start = 0
+            var join = ""
+            fun consume(end: Int) {
+                val part = sentence.substring(start,end).trim()
+                if (part.isEmpty()) return
+                val clause = part.replaceFirst(intro,"")
+                val verb = action.find(clause)
+                // A shared time marker also governs a list of actions after a comma.
+                if (part.startsWith("今天") || part.startsWith("已经") || join == "但" || join == "但是") future = false
+                if (futureClause.containsMatchIn(part)) future = true
+                val invalid = negativeClause.containsMatchIn(part)
+                val distinct = verb != null && (verb.range.first == 0 || clause.contains("了") ||
+                    clause.endsWith("完成") || clause.endsWith("跑通"))
+                when {
+                    invalid || future -> {
+                        flush()
+                        blocked = true
+                    }
+                    blocked && join in listOf("、","和","以及","并","并且","然后") -> Unit
+                    distinct && clause.removePrefix(verb!!.value).trim('了',' ').isNotBlank() -> {
+                        flush()
+                        blocked = false
+                        current = part
+                    }
+                    current.isNotEmpty() && join !in listOf("但","但是","然后","顺手","接着") &&
+                        !part.startsWith("很") && !part.startsWith("有点") -> current += join + part
+                    else -> flush()
+                }
+            }
+            for (separator in boundary.findAll(sentence)) {
+                consume(separator.range.first)
+                join = separator.value
+                start = separator.range.last + 1
+            }
+            consume(sentence.length)
+            flush()
+        }
+        return results.filter { it.isNotBlank() }.take(3)
+    }
 
     override suspend fun analyzeFocusReflection(input: FocusReflectionInput): FocusAnalysisResult {
         val text = input.reflection.trim()
@@ -49,12 +115,10 @@ object OfflineAiEngine : AiEngine {
             balance < 0 -> "心得中提到${negative.first { it in text }}，专注受到影响"
             else -> "按心得细节和实际投入估算"
         }
-        val phrases = text.splitToSequence(split).map { it.trim() }.filter {
-            it.replace(feelings, "").count(Char::isLetterOrDigit) >= 2
-        }.distinct().take(3).toList().ifEmpty {
-            if (text.isEmpty()) emptyList()
-            else listOf("${input.tag.trim()}专注 ${input.actualSeconds / 60} 分钟")
-        }
+        val phrases = achievements(text)
+        val plan = input.boundPlanItem ?: if (input.planMatchLocked) null else
+            match(input.candidatePlanItems, phrases.joinToString(" "), input.tag)
+        val matched = plan?.evidence(phrases).orEmpty()
         val tasks = phrases.map { phrase ->
             val title = phrase.limitChars(30)
             val detail = if (phrase == title) "" else phrase
@@ -63,10 +127,10 @@ object OfflineAiEngine : AiEngine {
                 "跑通" in phrase || "解决" in phrase -> MilestoneLevel.KEY_NODE
                 else -> MilestoneLevel.EXPLORE
             }
-            val rating = evaluateTask(TaskInput(title, detail, "", RecordMode.MILESTONE, null, "", level))
+            val rating = evaluateTask(TaskInput(phrase, "", "", RecordMode.MILESTONE, null, "", level, boundPlanItem = plan))
             ExtractedTaskItem(title, detail, rating.difficulty, level, rating.reason)
         }
-        return FocusAnalysisResult(intensity, reason.limitChars(40), tasks)
+        return FocusAnalysisResult(intensity, reason.limitChars(40), tasks, plan?.id, matched).sanitize(input)
     }
 
     override suspend fun generateDailySummary(context: SummaryContext): SummaryGeneration = with(context) {
@@ -95,6 +159,10 @@ object OfflineAiEngine : AiEngine {
                 append("专注 ${seconds / 60} 分钟，时间利用率 ${(focusEfficiency * 100).roundToInt()}%。")
             }
             append("今日行动力 $actionScore 分，近 7 天日均 ${sevenDayAverage.roundToInt()} 分，活跃 $activeDays 天。")
+            val advanced = weeklyPlans.flatMap { it.items }
+            advanced.firstOrNull()?.let {
+                append("推进 ${advanced.size} 项蓝图任务（${it.code} 累计 ${it.minutes}/${it.estimatedMinutes} 分钟）。")
+            }
         }
         SummaryGeneration(text, SummarySource.AI_OFFLINE)
     }

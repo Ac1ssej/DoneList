@@ -28,7 +28,7 @@ class AiEngineTest {
         return DeepSeekAiClient({ config }, http)
     }
 
-    private fun wrapped(content: String) = """{"choices":[{"message":{"content":${JsonPrimitive(content)}}}]}"""
+    private fun wrapped(content: String) = """{"choices":[{"finish_reason":"stop","message":{"content":${JsonPrimitive(content)}}}]}"""
 
     @Test fun offlineUsesSemanticWeightsAndSummarizesEvidence() = runBlocking {
         val result = OfflineAiEngine.evaluateTask(input)
@@ -55,7 +55,7 @@ class AiEngineTest {
             200 to wrapped("""{"difficulty":8.5,"milestone":"KEY_NODE","reason":"${"研🧪".repeat(30)}"}""")
         }
         val result = ai.evaluateTask(input)
-        assertEquals(5000 to 12000, timeouts)
+        assertEquals(8000 to 30000, timeouts)
         assertEquals("https://example.invalid/v1/chat/completions", request!!.url.toString())
         assertEquals("Bearer local-test", request!!.header("Authorization"))
         val buffer = Buffer()
@@ -106,7 +106,7 @@ class AiEngineTest {
         }
         val probe = ai.testConnection()
         assertTrue(probe.success && "ms" in probe.message)
-        assertEquals(16, tokens)
+        assertEquals(64, tokens)
         for (code in listOf(401, 402, 404)) {
             status = code
             val failure = ai.testConnection()
@@ -153,8 +153,7 @@ class AiEngineTest {
         val long = "研🧪".repeat(30)
         fun item(title: String, score: String, level: String = "KEY_NODE") =
             """{"title":"$title","detailNote":"细节","difficulty":$score,"milestoneLevel":"$level","reason":"$long"}"""
-        val rows = listOf(item(" ", "1"), item(long, "9"), item("阶段无效", "1", "X"),
-            item("错误类型", "\"1.2\""), item("整理笔记", "-1"), item("推导", "1.2"), item("第四条", "1"))
+        val rows = listOf(item(long, "9"), item("整理笔记", "-1"), item("推导", "1.2"), item("第四条", "1"))
         val answer = """{"intensity":8,"intensityReason":"$long","extractedTasks":[${rows.joinToString()}]}"""
         var timeout = 0
         val buffer = Buffer()
@@ -165,9 +164,9 @@ class AiEngineTest {
         }
         val result = remote.analyzeFocusReflection(reflection)
         val body = Json.parseToJsonElement(buffer.readUtf8()).jsonObject
-        assertEquals(15000, timeout)
+        assertEquals(30000, timeout)
         assertEquals("deepseek-flash", body.getValue("model").jsonPrimitive.content)
-        assertEquals(420, body.getValue("max_tokens").jsonPrimitive.int)
+        assertEquals(1536, body.getValue("max_tokens").jsonPrimitive.int)
         assertEquals("json_object", body.getValue("response_format").jsonObject.getValue("type").jsonPrimitive.content)
         val user = body.getValue("messages").jsonArray.last().jsonObject.getValue("content").jsonPrimitive.content
         assertEquals(reflection, Json.decodeFromString<FocusReflectionInput>(user))
@@ -223,8 +222,175 @@ class AiEngineTest {
         assertEquals(listOf("跑通了模型", "推导公式", "实验记录"), high.extractedTasks.map { it.title })
         assertTrue(high.extractedTasks.first().difficulty > 1)
         assertEquals(MilestoneLevel.KEY_NODE, high.extractedTasks.first().milestoneLevel)
-        assertTrue(analyze("好").extractedTasks.single().title.contains("科研"))
+        assertTrue(analyze("好").extractedTasks.isEmpty())
         assertTrue(analyze("投入").intensityReason.length in 1..40)
         assertTrue(analyze("  ").extractedTasks.isEmpty())
+    }
+
+    @Test fun exactChineseExamplesKeepObjectsConditionsAndRejectNonActions() = runBlocking {
+        suspend fun titles(text: String) = OfflineAiEngine.analyzeFocusReflection(reflection.copy(reflection = text))
+            .extractedTasks.map { it.title }
+        assertEquals(listOf("复习了栈、队列和链表，重点是边界条件"), titles("复习了栈、队列和链表，重点是边界条件。"))
+        assertEquals(emptyList<String>(), titles("没完成实验，明天继续调试。"))
+        assertEquals(emptyList<String>(), titles("好"))
+        assertEquals(listOf("推导了公式"), titles("推导了公式，但还没证明收敛性。"))
+        assertEquals(listOf("洛谷 P1886","整理了线代笔记"), titles("完成了洛谷 P1886，然后整理了线代笔记。"))
+        assertEquals(3, titles("推导公式；推导公式；复习线代；实现接口；完成实验").size)
+        val long = "推导" + "🌱".repeat(50)
+        val result = OfflineAiEngine.analyzeFocusReflection(reflection.copy(reflection = long)).extractedTasks.single()
+        assertEquals(long, result.detailNote)
+        assertEquals(30, result.title.codePointCount(0, result.title.length))
+    }
+
+    @Test fun offlineKeepsCourseNamesAndRespectsFutureClauses() = runBlocking {
+        suspend fun titles(text: String) = OfflineAiEngine.analyzeFocusReflection(reflection.copy(reflection = text))
+            .extractedTasks.map { it.title }
+        for (text in listOf("复习了操作系统和计算机网络", "今天学习了并查集和归并排序", "复习了线代，计算机网络和数据结构")) {
+            assertEquals(listOf(text), titles(text))
+        }
+        assertEquals(listOf("并查集练习"), titles("完成了并查集练习。"))
+        assertEquals(listOf("学习计划"), titles("完成了学习计划"))
+        assertEquals(emptyList<String>(), titles("明天复习线代，整理错题。"))
+        assertEquals(listOf("整理了笔记"), titles("没有做完实验，但整理了笔记。"))
+        assertEquals(listOf("复习了线代", "计算了矩阵的行列式"), titles("复习了线代，并计算了矩阵的行列式。"))
+    }
+
+    @Test fun anchorAmbiguityLockAndStepEvidence() = runBlocking {
+        val plan = PlanItemPrompt("p","LA-3","期末","数学","矩阵","线代",1.45,"",listOf("P39 补码","证明收敛性"),"")
+        val both = listOf(plan,plan.copy(id = "b", code = "LA-30",title = "向量"))
+        suspend fun run(text: String) = OfflineAiEngine.analyzeFocusReflection(reflection.copy(tag = "线代",
+            candidatePlanItems = both, reflection = text))
+        assertNull(run("复习了线代").matchedPlanItemId)
+        assertEquals("b", run("完成了 LA-30").matchedPlanItemId)
+        val result = run("独立推导了 LA-3 的补码，但还没证明收敛性")
+        assertEquals(listOf("P39 补码"), result.matchedSubsteps)
+        assertTrue(result.extractedTasks.single().difficulty > plan.difficultyAnchor)
+        assertTrue(OfflineAiEngine.evaluateTask(input.copy(boundPlanItem = plan, title = "整理题解")).difficulty < 1.45)
+        assertTrue(run("明天证明收敛性").matchedSubsteps.isEmpty())
+        val response = """{"intensity":1,"intensityReason":"正常","extractedTasks":[],"matchedPlanItemId":"fake","matchedSubsteps":["幻觉"," P39 补码 "]}"""
+        val ai = client { 200 to wrapped(response) }
+        val auto = ai.analyzeFocusReflection(reflection.copy(candidatePlanItems = both))
+        assertNull(auto.matchedPlanItemId)
+        assertTrue(auto.matchedSubsteps.isEmpty())
+        val locked = ai.analyzeFocusReflection(reflection.copy(boundPlanItem = plan, planMatchLocked = true))
+        assertEquals("p", locked.matchedPlanItemId)
+        assertEquals(listOf("P39 补码"), locked.matchedSubsteps)
+    }
+
+    @Test fun officialRetriesAndDiagnosticsAreBoundedAndRedacted() = runBlocking {
+        val bodies = mutableListOf<JsonObject>()
+        var status = 503
+        var next = 200
+        var reply = wrapped("OK")
+        var retry = "0"
+        val http = OkHttpClient.Builder().addInterceptor { chain ->
+            val buffer = Buffer()
+            chain.request().body!!.writeTo(buffer)
+            bodies += Json.parseToJsonElement(buffer.readUtf8()).jsonObject
+            val code = status
+            status = next
+            Response.Builder().protocol(Protocol.HTTP_1_1).request(chain.request()).code(code)
+                .header("Retry-After", retry).message("test").body(reply.toResponseBody()).build()
+        }.build()
+        val ai = DeepSeekAiClient({ UserPreferences(aiApiKey = "local-test") }, http)
+        assertTrue(ai.testConnection().success)
+        assertEquals(2, bodies.size)
+        assertEquals("disabled", bodies.first().getValue("thinking").jsonObject.getValue("type").jsonPrimitive.content)
+        for (code in listOf(400,401,402,403,404,422,501,408,429,500,502,503,504)) {
+            status = code
+            next = code
+            bodies.clear()
+            assertTrue("$code" in ai.testConnection().message)
+            assertEquals(if (code in listOf(408,429,500,502,503,504)) 2 else 1, bodies.size)
+        }
+        retry = "99"
+        bodies.clear()
+        assertFalse(ai.testConnection().success)
+        assertEquals(1,bodies.size)
+        retry = "0"
+        status = 200
+        next = 200
+        for (body in listOf(wrapped("  "),wrapped("OK").replace("stop","length"),wrapped("NO"),"{}")) {
+            bodies.clear()
+            reply = body
+            assertFalse(ai.testConnection().success)
+            assertEquals(if (body.contains("  ") || "length" in body) 2 else 1,bodies.size)
+            if ("length" in body) assertTrue(bodies.last().getValue("max_tokens").jsonPrimitive.int > 64)
+        }
+        reply = wrapped("private response")
+        assertTrue(runCatching { ai.evaluateTask(input) }.isFailure)
+        val info = requireNotNull(ai.lastCall.value)
+        assertEquals(1,info.attempts)
+        assertEquals("格式错误",info.result)
+        assertFalse("local-test" in info.toString() || "private" in info.toString())
+        assertEquals(512,bodies.last().getValue("max_tokens").jsonPrimitive.int)
+        ai.generateDailySummary(context)
+        assertEquals(768,bodies.last().getValue("max_tokens").jsonPrimitive.int)
+    }
+
+    @Test fun cancellationDuringBackoffDoesNotPublishFailureOrTryAgain() = runBlocking {
+        val started = CompletableDeferred<Unit>()
+        var calls = 0
+        val ai = client { calls++; started.complete(Unit); 503 to "{}" }
+        val job = launch { ai.testConnection() }
+        started.await()
+        delay(50)
+        job.cancelAndJoin()
+        assertEquals(1,calls)
+        assertNull(ai.lastCall.value)
+    }
+
+    @Test fun transportClassificationAndStructureChecks() = runBlocking {
+        for ((error,expected) in listOf(java.net.SocketException("secret") to "网络失败",
+            SocketTimeoutException("secret") to "超时", javax.net.ssl.SSLHandshakeException("secret") to "证书或 TLS 错误")) {
+            var count = 0
+            val api = client { count++; throw error }
+            assertFalse(api.testConnection().success)
+            assertEquals(expected, api.lastCall.value?.result)
+            assertEquals(if (error is javax.net.ssl.SSLException) 1 else 2,count)
+        }
+        val valid = """{"intensity":1,"intensityReason":"正常","extractedTasks":[],"matchedPlanItemId":null,"matchedSubsteps":[]}"""
+        for (bad in listOf(valid.replace("null","1"),valid.replace("[]}", "[1]}"),
+            valid.replace("[]", "[{}]"))) {
+            val ai = client { 200 to wrapped(bad) }
+            assertTrue(runCatching { ai.analyzeFocusReflection(reflection) }.isFailure)
+            assertEquals("格式错误",ai.lastCall.value?.result)
+            assertEquals(1,ai.lastCall.value?.attempts)
+        }
+        var called = false
+        val api = client {
+            called = true
+            val buf = Buffer()
+            it.request().body!!.writeTo(buf)
+            assertFalse("thinking" in buf.readUtf8())
+            200 to wrapped("OK")
+        }
+        assertFalse(api.probe(config.copy(aiBaseUrl = "http://example.invalid")).success)
+        assertFalse(called)
+        assertTrue(api.testConnection().success)
+        assertTrue(called)
+    }
+
+    @Test fun truncationRaisesBudgetAndReasoningNeverReplacesBody() = runBlocking {
+        val limits = mutableListOf<Int>()
+        var body = wrapped("OK").replace("stop","length")
+        val ai = client {
+            val buffer = Buffer()
+            it.request().body!!.writeTo(buffer)
+            limits += Json.parseToJsonElement(buffer.readUtf8()).jsonObject.getValue("max_tokens").jsonPrimitive.int
+            200 to if (limits.size == 1) body else wrapped("OK")
+        }
+        assertTrue(ai.testConnection().success)
+        assertEquals(listOf(64,128),limits)
+        var attempts = 0
+        val empty = client {
+            attempts++
+            200 to """{"choices":[{"finish_reason":"stop","message":{"content":"","reasoning_content":"OK"}}]}"""
+        }
+        assertFalse(empty.testConnection().success)
+        assertEquals("空回复",empty.lastCall.value?.result)
+        assertEquals(2,attempts)
+        val none = OfflineAiEngine.analyzeFocusReflection(reflection.copy(reflection = "明天推导公式并证明定理"))
+        assertTrue(none.extractedTasks.isEmpty())
     }
 }

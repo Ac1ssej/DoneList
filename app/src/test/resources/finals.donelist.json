@@ -1,0 +1,32 @@
+{
+  "planSchemaVersion": 1,
+  "sourceKey": "finals-2026-fall",
+  "sourceLabel": "期末五科",
+  "weekStart": "2026-12-14",
+  "weekEnd": "2026-12-20",
+  "weekTheme": "Ch1-3收官与硬件基础",
+  "weeklyContext": "总预算42.5h，线代1.11早考，计系/数科/数构1.13考；按科内顺序推进。",
+  "totalBudgetMinutes": 2550,
+  "items": [
+    {
+      "code": "CS-4",
+      "group": "计算机系统III",
+      "title": "第二单元·第2章 逻辑运算和 ALU",
+      "tag": "计系复习",
+      "priority": "MUST",
+      "energyLevel": "HIGH",
+      "estimatedMinutes": 60,
+      "difficultyAnchor": 1.45,
+      "difficultyContext": "补码加减复用电路、两种溢出判别法、CLA 超前进位与逻辑/算术右移易混。",
+      "substeps": [
+        "P4–P5：默画补码加减复用电路并背两种溢出判别式",
+        "P6–P8：对比行波进位与 CLA，区分逻辑/算术右移",
+        "P9–P12：看懂 1 位与多位 ALU 控制选择结构"
+      ],
+      "doneCriteria": "白纸能默画补码加减复用电路并写出两种溢出判别式",
+      "suggestedWindow": "周中整块",
+      "externalStatus": "PENDING",
+      "externalNote": ""
+    }
+  ]
+}

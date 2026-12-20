@@ -51,6 +51,11 @@ interface DoneRecordDao {
     @Query("DELETE FROM done_records WHERE source_focus_id = :id AND is_ai_extracted = 1 AND user_edited = 0")
     suspend fun deleteUneditedExtractions(id: String)
 
+    @Query("""UPDATE done_records SET plan_item_id=:target, matched_substeps_json='[]',
+        revision=revision+1, updated_at=max(updated_at+1,:now)
+        WHERE source_focus_id=:id AND is_ai_extracted=1 AND user_edited=0""")
+    suspend fun rebind(id: String, target: String?, now: Long)
+
     @Query("SELECT title FROM done_records WHERE source_focus_id = :id AND user_edited = 1")
     suspend fun editedTitles(id: String): List<String>
 
@@ -241,6 +246,7 @@ interface TagHistoryDao {
         SELECT label FROM (
             SELECT trim(tag, $WHITESPACE) AS label, ended_at AS used FROM focus_sessions
             UNION ALL SELECT trim(tag, $WHITESPACE), completed_at FROM done_records
+            UNION ALL SELECT trim(tag, $WHITESPACE), updated_at FROM plan_items WHERE is_archived = 0
             UNION ALL SELECT trim(name, $WHITESPACE), updated_at FROM habits WHERE is_archived = 0
         )
         WHERE label != '' AND label NOT IN (SELECT tag FROM hidden_tags)

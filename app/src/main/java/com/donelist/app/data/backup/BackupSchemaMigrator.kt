@@ -9,6 +9,7 @@ object BackupSchemaMigrator {
             "缺少有效备份版本"
         }
         if (version.intOrNull == BACKUP_SCHEMA_VERSION) return root
+        if (version.intOrNull == 2) return upgradePlans(root)
         require(version.intOrNull == 1) { "请先升级新版 App 后再导入" }
 
         val data = requireNotNull(root["data"]).jsonObject
@@ -45,11 +46,29 @@ object BackupSchemaMigrator {
             put("unlockedLandmarks", JsonArray(emptyList()))
             put("hiddenTags", JsonArray(emptyList()))
         }
-        return JsonObject(root + mapOf(
-            "backupSchemaVersion" to JsonPrimitive(BACKUP_SCHEMA_VERSION),
+        return upgradePlans(JsonObject(root + mapOf(
+            "backupSchemaVersion" to JsonPrimitive(2),
             "data" to JsonObject(migrated + mapOf("doneRecords" to JsonArray(records),
                 "focusSessions" to JsonArray(sessions), "preferences" to preferences))
-        ))
+        )))
+    }
+
+    private fun upgradePlans(root: JsonObject): JsonObject {
+        val data = root.getValue("data").jsonObject
+        fun rows(name: String) = JsonArray(data.getValue(name).jsonArray.map { row ->
+            row.jsonObject.extend {
+                put("planItemId", JsonNull)
+                put("matchedSubstepsJson", "[]")
+                if (name == "focusSessions") put("planMatchLocked", false)
+            }
+        })
+        val next = data.extend {
+            put("weeklyPlans", JsonArray(emptyList()))
+            put("planItems", JsonArray(emptyList()))
+        }
+        return JsonObject(root + mapOf("backupSchemaVersion" to JsonPrimitive(3),
+            "data" to JsonObject(next + mapOf("focusSessions" to rows("focusSessions"),
+                "doneRecords" to rows("doneRecords")))))
     }
 
     private fun JsonObject.extend(fields: JsonObjectBuilder.() -> Unit): JsonObject {
