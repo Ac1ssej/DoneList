@@ -6,9 +6,10 @@ import kotlinx.coroutines.flow.Flow
 
 @Dao
 interface PlanDao {
-    @Query("""SELECT * FROM focus_sessions WHERE date_key BETWEEN :start AND :end OR plan_item_id IN
-        (SELECT i.id FROM plan_items i JOIN weekly_plans p ON p.id=i.plan_id
-        WHERE p.week_start<=:end AND p.week_end>=:start) ORDER BY started_at, id""")
+    @Query("""SELECT * FROM focus_sessions WHERE date_key BETWEEN :start AND :end OR EXISTS
+        (SELECT 1 FROM focus_plan_links l JOIN plan_items i ON i.id=l.plan_item_id
+        JOIN weekly_plans p ON p.id=i.plan_id WHERE l.session_id=focus_sessions.id
+        AND p.week_start<=:end AND p.week_end>=:start) ORDER BY started_at, id""")
     fun sessions(start: String, end: String): Flow<List<FocusSession>>
     @Query("""SELECT * FROM done_records WHERE date_key BETWEEN :start AND :end OR plan_item_id IN
         (SELECT i.id FROM plan_items i JOIN weekly_plans p ON p.id=i.plan_id
@@ -16,7 +17,7 @@ interface PlanDao {
     fun records(start: String, end: String): Flow<List<DoneRecord>>
     @Query("SELECT * FROM weekly_plans WHERE :day BETWEEN week_start AND week_end ORDER BY id")
     suspend fun covering(day: String): List<WeeklyPlan>
-    @Query("SELECT coalesce(sum(actual_seconds),0) FROM focus_sessions WHERE plan_item_id=:id")
+    @Query("SELECT coalesce(sum(allocated_seconds),0) FROM focus_plan_links WHERE plan_item_id=:id")
     suspend fun seconds(id: String): Long
     @Query("SELECT * FROM weekly_plans ORDER BY id")
     suspend fun all(): List<WeeklyPlan>
@@ -54,6 +55,8 @@ interface PlanDao {
 
     @Query("SELECT * FROM focus_plan_links ORDER BY session_id, sort_order, plan_item_id")
     suspend fun links(): List<FocusPlanLink>
+    @Query("SELECT * FROM focus_plan_links ORDER BY session_id, sort_order, plan_item_id")
+    fun observeLinks(): Flow<List<FocusPlanLink>>
     @Query("SELECT * FROM focus_plan_links WHERE session_id=:id ORDER BY sort_order, plan_item_id")
     suspend fun linksForSession(id: String): List<FocusPlanLink>
     @Upsert suspend fun saveLinks(links: List<FocusPlanLink>)

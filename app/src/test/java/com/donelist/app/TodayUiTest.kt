@@ -370,10 +370,9 @@ class TodayUiTest {
         clickInDialog("补录专注")
         waitFor("保存补录")
         clickInDialog("保存补录")
-        waitUntil(10000) { runBlocking { db.focusSessions().all().any { it.planItemId != null } } }
+        waitUntil(10000) { onAllNodesWithText("保存补录").fetchSemanticsNodes().isEmpty() }
         val row = runBlocking { db.focusSessions().all().single { it.planItemId != null } }
         assertTrue(row.planMatchLocked && row.planItemId != null)
-        waitUntil(10000) { onAllNodesWithText("保存补录").fetchSemanticsNodes().isEmpty() }
         select("A-1 · 补码A")
         clickInDialog("去专注")
         waitFor("挂靠计划项 · A-1 · 补码A")
@@ -386,11 +385,11 @@ class TodayUiTest {
         onNode(hasScrollToIndexAction()).performScrollToNode(hasText("A-1 · 补码A"))
         select("A-1 · 补码A")
         clickInDialog("B-1 · 补码B")
-        waitUntil(10000) { runBlocking { db.focusSessions().find(row.id)!!.planItemId != row.planItemId } }
+        waitUntil(10000) { waitForIdle(); runBlocking { db.focusSessions().find(row.id)!!.planItemId != row.planItemId } }
         waitFor("B-1 · 补码B")
         select("B-1 · 补码B")
         clickInDialog("不挂靠")
-        waitUntil(10000) { runBlocking { db.focusSessions().find(row.id)!!.planItemId == null } }
+        waitUntil(10000) { waitForIdle(); runBlocking { db.focusSessions().find(row.id)!!.planItemId == null } }
         onNodeWithText("蓝图").performClick()
         waitFor("＋ 添加")
         select("＋ 添加")

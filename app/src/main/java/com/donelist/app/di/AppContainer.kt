@@ -38,10 +38,12 @@ class AppContainer(private val context: Context) {
         cancelPendingTasks = ::cancelPendingTasks
     )
     val plans = PlanRepository(database, imports.mutex, { activeFocus.current()?.referencedPlanItemIds().orEmpty() }, ::onDataChanged)
-    val done = DoneRepository(database, ai, summaries, scope, imports.mutex, ::onDataChanged)
+    val done = DoneRepository(database, ai, summaries, scope, imports.mutex, ::onDataChanged,
+        cutoffHour = { preferences.current().dayCutoffHour })
 
     val focus = FocusRepository(database, activeFocus, imports.mutex, summaries, ai, scope,
-        { FocusTime.now(context) }, context::updateTimer, { context.remind(it, preferences.current()) }, ::onDataChanged)
+        { FocusTime.now(context) }, context::updateTimer, { context.remind(it, preferences.current()) }, ::onDataChanged,
+        cutoffHour = { preferences.current().dayCutoffHour })
 
     fun recoverTimer(visible: Boolean = false) = scope.launch { focus.recover(visible) }
 

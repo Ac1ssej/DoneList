@@ -31,10 +31,12 @@ class PlanRepository(
     }
 
     fun week(start: String, end: String) = kotlinx.coroutines.flow.combine(
-        dao.observe(start, end), dao.observeItems(), dao.sessions(start, end), dao.records(start, end)
-    ) { plans, items, sessions, records ->
+        dao.observe(start, end), dao.observeItems(), dao.sessions(start, end), dao.records(start, end), dao.observeLinks()
+    ) { plans, items, sessions, records, links ->
         val ids = plans.map { it.id }.toSet()
-        PlanWeek(start, end, plans, items.filter { it.planId in ids }, sessions, records)
+        val sessionIds = sessions.map { it.id }.toSet()
+        PlanWeek(start, end, plans, items.filter { it.planId in ids }, sessions, records,
+            links.filter { it.sessionId in sessionIds })
     }
 
     suspend fun preview(document: PlanDocument, skipCompleted: Boolean = false) = mutex.withLock {

@@ -675,8 +675,9 @@ class BackupRepositoryTest {
         assertEquals(item.id, edited.id)
         assertTrue(plan.isManual && plan.sourceKey.startsWith("manual-"))
         val focus = session.copy(planItemId = item.id, reflection = "已推导|公式\n证明")
-        val report = PlanWeek(day, day, listOf(plan), listOf(edited), listOf(focus, focus.copy(dateKey = "2026-01-09")),
-            listOf(done)).report()
+        val prior = focus.copy(id = "prior", dateKey = "2026-01-09")
+        val report = PlanWeek(day, day, listOf(plan), listOf(edited), listOf(focus, prior),
+            listOf(done), listOf(FocusPlanLink(focus.id, item.id, 901), FocusPlanLink(prior.id, item.id, 901))).report()
         assertTrue("15 / 60 min" in report && "计划外完成" in report && "刷题" in report)
         assertEquals("| 01.10 | 线代 | ${edited.code} 公式 · 15 min | 已推导\\|公式 证明 |",
             quickLine(plan, edited, focus))

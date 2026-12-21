@@ -53,8 +53,12 @@ interface DoneRecordDao {
 
     @Query("""UPDATE done_records SET plan_item_id=:target, matched_substeps_json='[]',
         revision=revision+1, updated_at=max(updated_at+1,:now)
-        WHERE source_focus_id=:id AND is_ai_extracted=1 AND user_edited=0""")
-    suspend fun rebind(id: String, target: String?, now: Long)
+        WHERE source_focus_id=:id AND is_ai_extracted=1 AND user_edited=0
+        AND (plan_item_id IS NULL OR plan_item_id NOT IN (:keep))""")
+    suspend fun rebind(id: String, target: String?, now: Long, keep: List<String> = emptyList())
+
+    @Query("UPDATE done_records SET date_key=:day WHERE source_focus_id=:id")
+    suspend fun moveChildren(id: String, day: String)
 
     @Query("SELECT title FROM done_records WHERE source_focus_id = :id AND user_edited = 1")
     suspend fun editedTitles(id: String): List<String>

@@ -110,6 +110,26 @@ class DoneRepositoryTest {
         assertEquals(1, summary().doneCount)
     }
 
+    @Test fun delayedReevaluationCannotRewriteChildAfterExtensionMovedItToAnotherDay() = runBlocking {
+        val focus = FocusSession("f", day, FocusMode.COUNTDOWN, plannedSeconds = 60, actualSeconds = 60,
+            startedAt = 0, endedAt = 60000)
+        db.focusSessions().save(listOf(focus))
+        db.doneRecords().save(listOf(task.copy(sourceFocusId = focus.id, isAiExtracted = true, userEdited = true)))
+        repo.reevaluate(task.id)
+        val pending = request()
+        val next = LocalDate.parse(day).plusDays(1).toString()
+        db.focusSessions().save(listOf(focus.copy(dateKey = next, revision = 1)))
+        db.doneRecords().moveChildren(focus.id, next)
+        db.recalculate(day)
+        db.recalculate(next)
+        val moved = saved()
+        val stats = db.dailySummaries().find(next)!!
+        finish(pending)
+        assertEquals(moved, saved())
+        assertEquals(stats, db.dailySummaries().find(next))
+        assertEquals(0, summary().doneCount)
+    }
+
     @Test fun delayedEvaluationCannotResurrectDeletedRow() = runBlocking {
         repo.add(task)
         val pending = request()
@@ -385,7 +405,7 @@ class DoneRepositoryTest {
         repo.refresh(day).join()
         val context = withTimeout(5000) { captured.await() }
         assertEquals(listOf(1, 2), context.focus.map { it.orderIndex })
-        assertEquals(listOf("08:05-08:30", "14:20-14:45"), context.focus.map { it.timeRange })
+        assertEquals(listOf("08:05–08:30", "14:20–14:45"), context.focus.map { it.timeRange })
         assertEquals(listOf(1, 2), context.tasks.map { it.sourceFocusOrder })
         assertEquals(listOf("08:30", "14:45"), context.tasks.map { it.completedTime })
         assertEquals("上午算法", context.tasks.first().tag)
@@ -406,11 +426,11 @@ class DoneRepositoryTest {
         assertEquals(context.payload(), payload)
         val text = OfflineAiEngine.generateDailySummary(context).text
         for (output in listOf(payload, text)) {
-            for ((a, b) in listOf("上午算法" to "下午实验", "算法证明" to "模型验证", "08:05-08:30" to "14:20-14:45")) {
+            for ((a, b) in listOf("上午算法" to "下午实验", "算法证明" to "模型验证", "08:05–08:30" to "14:20–14:45")) {
                 assertTrue(output, output.indexOf(a) >= 0 && output.indexOf(a) < output.indexOf(b))
             }
         }
-        assertTrue(text.indexOf("算法证明") < text.indexOf("14:20-14:45"))
+        assertTrue(text.indexOf("算法证明") < text.indexOf("14:20–14:45"))
     }
 
     @Test fun importAwaitsSupersededSummariesStillCleaningUp() = runBlocking {
@@ -450,5 +470,59 @@ class DoneRepositoryTest {
         db.plans().saveItems(listOf(item.copy(isArchived = true)))
         finish(pending)
         assertEquals(offline,saved())
+    }
+
+    @Test fun explicitBindingAndOptOutSurviveOnlineEditsAndReevaluation() = runBlocking {
+        val plan = WeeklyPlan(sourceKey = "s", sourceLabel = "科研", weekStart = day, weekEnd = day, createdAt = 1)
+        val a = PlanItem(planId = plan.id, code = "A", title = "积分", createdAt = 1)
+        val b = a.copy(id = "b", code = "B", title = "论文复现")
+        db.plans().save(listOf(plan))
+        db.plans().saveItems(listOf(a, b))
+        suspend fun malicious() {
+            val (job, result) = request()
+            result.complete(answer.copy(matchedPlanItemId = b.id, matchedSubsteps = listOf("幻觉")))
+            withTimeout(5000) { job.join() }
+        }
+        assertTrue(repo.add(task.copy(planMatchLocked = true, planItemId = a.id)))
+        assertEquals(a.id, saved().planItemId)
+        assertTrue(db.plans().inputFor(saved()).candidatePlanItems.isEmpty())
+        malicious()
+        assertEquals(a.id, saved().planItemId)
+        repo.reevaluate(task.id)
+        malicious()
+        assertEquals(a.id, saved().planItemId)
+        assertTrue(repo.edit(saved().copy(title = "论文复现", planItemId = null, planMatchLocked = true)))
+        assertNull(saved().planItemId)
+        malicious()
+        repo.reevaluate(task.id)
+        malicious()
+        assertNull(saved().planItemId)
+        assertTrue(saved().planMatchLocked)
+        assertEquals("[]", saved().matchedSubstepsJson)
+    }
+
+    @Test fun summaryKeepsPhysicalOrderAndEachPlanAcrossBothMidnightBoundaries() = runBlocking {
+        val date = LocalDate.parse(day)
+        fun at(offset: Long, hour: Int) =
+            date.plusDays(offset).atTime(hour, 0).atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
+        val plan = WeeklyPlan(sourceKey = "s", sourceLabel = "复习", weekStart = day, weekEnd = day, createdAt = 1)
+        val a = PlanItem(planId = plan.id, code = "M-1234567890", title = "积分", createdAt = 1)
+        val b = a.copy(id = "b", code = "B", title = "矩阵")
+        db.plans().save(listOf(plan))
+        db.plans().saveItems(listOf(a, b))
+        val early = FocusSession("z", day, FocusMode.STOPWATCH, plannedSeconds = 0, actualSeconds = 3600,
+            startedAt = at(-1, 23), endedAt = at(0, 0), planItemId = a.id)
+        val late = early.copy(id = "a", startedAt = at(1, 0), endedAt = at(1, 1), planItemId = null)
+        db.focusSessions().save(listOf(late, early))
+        db.plans().saveLinks(listOf(FocusPlanLink(early.id, a.id, 2700),
+            FocusPlanLink(early.id, b.id, 900, sortOrder = 1)))
+        db.doneRecords().save(listOf(task.copy(completedAt = at(1, 1)), task.copy(id = "x", completedAt = at(-1, 23))))
+        val context = summaries.context(day)
+        assertEquals(listOf("前日 23:00–00:00", "次日 00:00–01:00"), context.focus.map { it.timeRange })
+        assertEquals(listOf("前日 23:00", "次日 01:00"), context.tasks.map { it.completedTime })
+        assertEquals("B", context.focus.first().planCode)
+        assertEquals("积分、矩阵", context.focus.first().planTitle)
+        assertFalse(a.code in context.payload())
+        assertEquals(listOf(45L, 15L), context.weeklyPlans.single().items.map { it.minutes })
     }
 }

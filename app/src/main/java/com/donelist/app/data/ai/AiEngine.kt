@@ -6,6 +6,7 @@ import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import com.donelist.app.domain.engine.LogicalDay
 import com.donelist.app.domain.model.*
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.Transient
@@ -35,24 +36,28 @@ data class FocusReflectionInput(
     val tag: String, val actualSeconds: Int, val pauseCount: Int, val resetCount: Int,
     val source: FocusSource, val reflection: String, val timeRange: String,
     val boundPlanItem: PlanItemPrompt? = null, val candidatePlanItems: List<PlanItemPrompt> = emptyList(),
-    val planMatchLocked: Boolean = false
-)
+    val planMatchLocked: Boolean = false,
+    val boundPlanItems: List<PlanItemPrompt> = emptyList()
+) {
+    internal val bindings get() = boundPlanItems.ifEmpty { listOfNotNull(boundPlanItem) }
+}
 
 data class ExtractedTaskItem(
     val title: String, val detailNote: String, val difficulty: Double,
-    val milestoneLevel: MilestoneLevel, val reason: String
+    val milestoneLevel: MilestoneLevel, val reason: String, val planItemId: String? = null
 )
 
 data class FocusAnalysisResult(
     val intensity: Double, val intensityReason: String, val extractedTasks: List<ExtractedTaskItem>,
-    val matchedPlanItemId: String? = null, val matchedSubsteps: List<String> = emptyList()
+    val matchedPlanItemId: String? = null, val matchedSubsteps: List<String> = emptyList(),
+    val itemAllocations: Map<String, Double> = emptyMap(),
+    val matchedSubstepsByItem: Map<String, List<String>> = emptyMap()
 )
 
 private val hourMinute = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
 internal fun localTime(ms: Long) = Instant.ofEpochMilli(ms).atZone(ZoneId.systemDefault()).format(hourMinute)
-internal fun FocusSession.timeRange() = "${localTime(startedAt)}-${localTime(endedAt)}"
 internal fun FocusSession.analysisInput() = FocusReflectionInput(
-    tag, actualSeconds, pauseCount, resetCount, source, reflection, timeRange()
+    tag, actualSeconds, pauseCount, resetCount, source, reflection, LogicalDay.formatTimeRange(dateKey, startedAt, endedAt)
 )
 
 @Serializable
@@ -97,7 +102,8 @@ data class PlanItemPrompt(
     val tag: String, val difficultyAnchor: Double, val difficultyContext: String,
     val substeps: List<String>, val doneCriteria: String, val externalNote: String = "",
     @Transient val ambiguousTag: Boolean = false, @Transient val ambiguousCode: Boolean = false,
-    @Transient val version: Long = 0, @Transient val archived: Boolean = false
+    val version: Long = 0, @Transient val archived: Boolean = false,
+    val estimatedMinutes: Int = 60, @Transient val focusedSeconds: Long = 0
 )
 
 @Serializable

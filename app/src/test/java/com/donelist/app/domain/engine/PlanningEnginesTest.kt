@@ -1,6 +1,8 @@
 package com.donelist.app.domain.engine
 
-import com.donelist.app.data.local.entity.PlanItem
+import com.donelist.app.data.local.entity.*
+import com.donelist.app.data.repository.PlanWeek
+import com.donelist.app.data.repository.showcase
 import com.donelist.app.data.local.prefs.FocusCheckpoint
 import com.donelist.app.domain.model.*
 import java.time.*
@@ -112,5 +114,54 @@ class PlanningEnginesTest {
         assertEquals(155, score(1, 600, PlanPriority.OPTIONAL))
         val low = a.copy(energyLevel = EnergyLevel.LOW)
         assertEquals(10, PlanRecommendationEngine.recommend(EnergyLevel.HIGH, null, listOf(low), emptyMap()).single().score)
+    }
+
+    @Test fun showcaseKeepsHistoricalMomentumWindowStableTiesAndUnplannedTime() {
+        val start = LocalDate.parse("2026-12-14")
+        val today = start.plusDays(2)
+        val past = (1..30).map { ActivityDay(start.minusDays(it.toLong()).toString(), 90, 1, 0) }
+        val rows = listOf(DailySummary(start.toString(), actionScore = 90, updatedAt = 1),
+            DailySummary(today.toString(), actionScore = 60, updatedAt = 1))
+        val momentum = MomentumEngine.calculate(today, past + rows.map { ActivityDay(it.dateKey, it.actionScore, 1, 0) })
+        assertEquals(1.50, momentum.dayMultipliers.getValue(start), 0.0)
+        val plan = WeeklyPlan(id = "p", sourceKey = "s", sourceLabel = "数学", weekStart = start.toString(),
+            weekEnd = start.plusDays(6).toString(), createdAt = 1)
+        val completed = a.copy(code = "M-1234567890", externalStatus = PlanItemStatus.DONE, difficultyAnchor = 1.5)
+        val items = listOf(completed.copy(id = "b", title = "第二项"), completed,
+            completed.copy(id = "archived", isArchived = true)) + (1..6).map {
+            completed.copy(id = "x$it", title = "练习$it", difficultyAnchor = 1.0)
+        }
+        val session = FocusSession("f", plan.weekStart, FocusMode.STOPWATCH, plannedSeconds = 0,
+            actualSeconds = 3600, startedAt = 0, endedAt = 3600000)
+        val child = DoneRecord(dateKey = plan.weekStart, title = "重复关联", planItemId = "a",
+            recordMode = RecordMode.QUANTIFIABLE, quantity = 1.0, completedAt = 1, difficultyScore = 2.0)
+        val week = PlanWeek(plan.weekStart, plan.weekEnd, listOf(plan), items,
+            listOf(session, session, session.copy(id = "other", actualSeconds = 90)), listOf(child),
+            listOf(FocusPlanLink("f", "a", 1800), FocusPlanLink("f", "b", 1800)))
+        val result = week.showcase(rows, momentum, today)
+        assertEquals(8, result.doneCount)
+        assertEquals(8, result.activeCount)
+        assertEquals(61L, result.totalMinutes)
+        assertEquals(listOf(3600L, 90L), result.tracks.map { it.seconds })
+        assertEquals("计划外专注", result.tracks.last().label)
+        assertEquals(1.5, result.peakMultiplier, 0.0)
+        assertEquals(50.0, result.averageScore, 0.0)
+        assertEquals(150.0 / 7, week.showcase(rows, momentum, today.plusWeeks(1)).averageScore, 0.0)
+        assertEquals("a", result.breakthrough?.id)
+        assertEquals(1.5 * (1 + kotlin.math.ln(2.0)), result.breakthrough!!.score, 1e-10)
+        assertEquals("推导", result.highlights.first())
+        assertEquals(6, result.highlights.size)
+        assertFalse(child.title in result.highlights)
+        val standalone = child.copy(id = "standalone", planItemId = null, title = "独立成果")
+        assertEquals(standalone.title, week.copy(items = emptyList(), records = listOf(standalone))
+            .showcase(rows, momentum, today).breakthrough?.label)
+        assertNull(week.copy(items = emptyList(), records = emptyList()).showcase(rows, momentum, today).breakthrough)
+    }
+
+    @Test fun manualCutoffClampsInvalidValues() {
+        val end = LocalTime.of(5, 0)
+        val start = LocalTime.of(4, 0)
+        assertEquals(LogicalDay.resolveManualWindow(day, start, end, 4, zone),
+            LogicalDay.resolveManualWindow(day, start, end, 7, zone))
     }
 }

@@ -27,7 +27,7 @@ object LogicalDay {
         logicalDate: LocalDate, startTime: LocalTime, endTime: LocalTime, cutoffHour: Int,
         zone: ZoneId = ZoneId.systemDefault()
     ): Pair<ZonedDateTime, ZonedDateTime> {
-        val end = if (endTime.hour < cutoffHour) logicalDate.plusDays(1) else logicalDate
+        val end = if (endTime.hour < cutoffHour.coerceIn(0, 4)) logicalDate.plusDays(1) else logicalDate
         val start = if (endTime < startTime) end.minusDays(1) else end
         return start.atTime(startTime).atZone(zone) to end.atTime(endTime).atZone(zone)
     }

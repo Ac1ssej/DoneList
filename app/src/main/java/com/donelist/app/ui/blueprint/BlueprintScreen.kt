@@ -46,10 +46,10 @@ fun BlueprintScreen(today: LocalDate, vm: TodayViewModel, openImport: () -> Unit
     val plans = week.plans.filter { current == null || it.id == current }
     val selected = week.items.filter { item -> plans.any { it.id == item.planId } && (energy == null || item.energyLevel == energy) }
     val active = selected.filterNot { it.isArchived }
-    val progress = week.weekFocus.mapNotNull { it.planItemId }.toSet() + week.weekDone.mapNotNull { it.planItemId }
+    val progress = week.weekLinks.map { it.planItemId }.toSet() + week.weekDone.mapNotNull { it.planItemId }
     val advanced = active.count { it.id in progress || it.externalStatus == PlanItemStatus.DONE }
     val ids = selected.map { it.id }.toSet()
-    val seconds = week.weekFocus.filter { it.planItemId in ids }.sumOf { it.actualSeconds.toLong() }
+    val seconds = if (current == null && energy == null) week.totalSeconds else week.secondsFor(ids)
     val budget = if (energy == null) plans.sumOf { week.budget(it) } else active.sumOf { it.estimatedMinutes.toLong() }
     fun newTrack() {
         editor = WeeklyPlan(sourceKey = "", sourceLabel = "", weekStart = week.start, weekEnd = week.end, createdAt = 0)
@@ -117,7 +117,7 @@ fun BlueprintScreen(today: LocalDate, vm: TodayViewModel, openImport: () -> Unit
             for ((name, rows) in groups) {
                 if (groups.size > 1 || name.isNotEmpty()) item { Text(name.ifBlank { "未分组" }, style = type.titleSmall) }
                 items(rows, key = { "item-" + it.id }) { row ->
-                    PlanCard(row, week.sessions.filter { it.planItemId == row.id }.sumOf { it.actualSeconds.toLong() }) {
+                    PlanCard(row, week.focusedSeconds[row.id] ?: 0L) {
                         details = row.id
                     }
                 }
@@ -133,9 +133,10 @@ fun BlueprintScreen(today: LocalDate, vm: TodayViewModel, openImport: () -> Unit
     val row = week.items.find { it.id == details }
     if (row != null) {
         val plan = week.plans.first { it.id == row.planId }
-        val history = week.sessions.filter { it.planItemId == row.id }
+        val allocations = week.links.filter { it.planItemId == row.id }.associateBy { it.sessionId }
+        val history = week.sessions.filter { it.id in allocations }
         val records = week.records.filter { it.planItemId == row.id }
-        val steps = (history.map { it.matchedSubstepsJson } + records.map { it.matchedSubstepsJson })
+        val steps = (allocations.values.map { it.matchedSubstepsJson } + records.map { it.matchedSubstepsJson })
             .flatMap { Json.decodeFromString<List<String>>(it) }.toSet()
         Sheet(row.label, { details = null }) {
             Text("${row.statusText} · ${row.estimatedMinutes} min · 难度 ${row.difficultyAnchor}")
@@ -157,7 +158,7 @@ fun BlueprintScreen(today: LocalDate, vm: TodayViewModel, openImport: () -> Unit
                     OutlinedButton({ details = null; manual = row }) { Text("补录专注") }
                 }
                 TextButton({ context.copyText(quickLine(plan,row,date = today.toString(),
-                    seconds = history.sumOf { it.actualSeconds.toLong() })) }) { Text("复制速记行") }
+                    seconds = week.focusedSeconds[row.id] ?: 0L)) }) { Text("复制速记行") }
                 Row(Modifier.horizontalScroll(rememberScrollState())) {
                     TextButton({ details = null; task = row }) { Text("编辑任务") }
                     TextButton({ vm.submit { vm.plans.toggle(row.id) } }) {
@@ -169,7 +170,7 @@ fun BlueprintScreen(today: LocalDate, vm: TodayViewModel, openImport: () -> Unit
             if (history.isNotEmpty() || records.isNotEmpty()) Text("关联记录", style = type.titleMedium)
             history.forEach { session ->
                 Text(session.dateKey, style = type.labelLarge)
-                if (row.isArchived) Text("${session.actualSeconds / 60} min  ${session.reflection}")
+                if (row.isArchived) Text("${allocations.getValue(session.id).allocatedSeconds / 60} min  ${session.reflection}")
                 else FocusCard(session, vm)
             }
             records.forEach { Text("${it.dateKey} · ${it.title}  ${it.detailNote}") }

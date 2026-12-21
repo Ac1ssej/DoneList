@@ -25,8 +25,12 @@ object AllocationEngine {
     }
 
     fun weightedByRemaining(totalSeconds: Int, items: List<PlanItem>, focusedSeconds: Map<String, Long>): List<Int> {
-        val remaining = items.map { it.estimatedMinutes * 60L - (focusedSeconds[it.id] ?: 0L) }
-        val weights = if (remaining.all { it <= 0 }) items.map { it.estimatedMinutes.toDouble() }
+        return weightedByRemaining(totalSeconds, items.map { it.estimatedMinutes }, items.map { focusedSeconds[it.id] ?: 0L })
+    }
+
+    internal fun weightedByRemaining(totalSeconds: Int, minutes: List<Int>, focused: List<Long>): List<Int> {
+        val remaining = minutes.mapIndexed { i, value -> value * 60L - focused[i] }
+        val weights = if (remaining.all { it <= 0 }) minutes.map { it.toDouble() }
             else remaining.map { maxOf(300.0, it.toDouble()) }
         return distribute(totalSeconds, weights)
     }
