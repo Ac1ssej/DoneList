@@ -3,8 +3,7 @@ package com.donelist.app.data.repository
 import androidx.room.withTransaction
 import com.donelist.app.data.ai.*
 import com.donelist.app.data.local.DoneListDatabase
-import com.donelist.app.data.local.entity.DoneRecord
-import com.donelist.app.data.local.entity.FocusSession
+import com.donelist.app.data.local.entity.*
 import com.donelist.app.data.local.prefs.*
 import com.donelist.app.data.local.prefs.ActiveFocus.Phase
 import com.donelist.app.domain.engine.*
@@ -62,6 +61,7 @@ class FocusRepository(
         val now = clock()
         val timer = ActiveFocus(UUID.randomUUID().toString(), phase, mode, tag.trim(), planned,
             0, now.elapsed, now.wall, now.boot, true, 0, resets, now.wall,
+            planItemIds = listOfNotNull(target), currentSegmentItemId = target,
             planItemId = target, planMatchLocked = phase == Phase.FOCUS && (target != null || planMatchLocked),
             breakAfterFocus = mode == FocusMode.COUNTDOWN && (phase == Phase.BREAK || breakAfterFocus))
         store.save(timer)
@@ -101,6 +101,7 @@ class FocusRepository(
                             val scored = row.copy(efficiencyFactor = ActionScoreEngine.efficiency(row),
                                 planItemId = id, planMatchLocked = id != null || timer.planItemId == null && timer.planMatchLocked)
                             if (db.focusSessions().insertOnce(scored) == -1L) return@withTransaction null
+                            if (id != null) db.plans().saveLinks(listOf(FocusPlanLink(row.id, id, scored.actualSeconds)))
                             db.recalculate(row.dateKey)
                             scored
                         }
@@ -184,8 +185,19 @@ class FocusRepository(
     private suspend fun applyAnalysis(
         row: FocusSession, result: FocusAnalysisResult?, source: DifficultySource
     ): FocusSession {
-        val linked = row.copy(planItemId = if (row.planMatchLocked) row.planItemId else result?.matchedPlanItemId,
-            matchedSubstepsJson = Json.encodeToString(result?.matchedSubsteps.orEmpty()))
+        val existing = db.plans().linksForSession(row.id)
+        // The single-item analyser must not collapse a multi-item group restored from backup.
+        val linked = if (existing.size > 1) row else {
+            val previous = existing.singleOrNull()
+            val protected = previous != null && previous.allocationSource >= AllocationSource.CHECKPOINT
+            val id = if (row.planMatchLocked || protected) row.planItemId else result?.matchedPlanItemId
+            val steps = Json.encodeToString(result?.matchedSubsteps.orEmpty().distinct())
+            val link = id?.let {
+                (previous?.takeIf { it.planItemId == id } ?: FocusPlanLink(row.id, id, row.actualSeconds))
+                    .copy(matchedSubstepsJson = steps)
+            }
+            replaceLinks(row, listOfNotNull(link))
+        }
         val session = if (row.intensityLocked) linked else linked.copy(
             aiIntensity = result?.intensity ?: 1.0, aiIntensityReason = result?.intensityReason.orEmpty())
         val records = db.doneRecords()
@@ -205,6 +217,12 @@ class FocusRepository(
             records.save(tasks)
         }
         return saveScored(session)
+    }
+
+    private suspend fun replaceLinks(row: FocusSession, links: List<FocusPlanLink>): FocusSession {
+        db.plans().deleteLinks(row.id)
+        db.plans().saveLinks(links)
+        return row.withLinks(links)
     }
 
     private suspend fun saveScored(row: FocusSession): FocusSession {
@@ -268,7 +286,8 @@ class FocusRepository(
         val row = db.withTransaction {
             val old = requireNotNull(db.focusSessions().find(sessionId))
             require(planItemId == null || db.plans().item(planItemId) != null) { "计划项已删除" }
-            val updated = old.copy(planItemId = planItemId, planMatchLocked = true, matchedSubstepsJson = "[]",
+            val link = planItemId?.let { FocusPlanLink(sessionId, it, old.actualSeconds) }
+            val updated = replaceLinks(old, listOfNotNull(link)).copy(planMatchLocked = true,
                 revision = old.revision + 1, updatedAt = nextUpdate(old),
                 extractionStatus = if (old.extractionStatus == ExtractionStatus.PENDING) ExtractionStatus.DONE else old.extractionStatus)
             db.focusSessions().save(listOf(updated))
@@ -325,6 +344,7 @@ class FocusRepository(
             if (state == null) {
                 db.doneRecords().deleteUneditedExtractions(id)
                 db.doneRecords().detachRemaining(id, clock().wall)
+                db.plans().deleteLinks(id)
                 dao.delete(id)
             } else dao.rate(id, state, ActionScoreEngine.efficiency(row.copy(flowState = state)), nextUpdate(row))
             db.recalculate(row.dateKey)

@@ -547,7 +547,7 @@ class FocusRepositoryTest {
         assertEquals(before, records())
         focus.start(FocusMode.COUNTDOWN,1,"研究",planItemId = item.id)
         assertTrue(store.current()!!.planMatchLocked)
-        PlanRepository(db,gate.mutex,{ store.current()?.planItemId }) {}.deleteItem(item.id)
+        PlanRepository(db,gate.mutex,{ store.current()?.referencedPlanItemIds().orEmpty() }) {}.deleteItem(item.id)
         advance(60000)
         focus.finish()
         val timer = db.focusSessions().all().single { it.id != s.id }
@@ -594,5 +594,53 @@ class FocusRepositoryTest {
             assertEquals("在线整理",records().single().title)
             assertEquals(1L,session().revision)
         }
+    }
+
+    @Test fun legacyBoundFocusUpgradesWithoutLosingElapsedTimeAndAllReferencesRoundTrip() = runBlocking {
+        val legacy = ActiveFocus("old", Phase.FOCUS, FocusMode.STOPWATCH, "", 0, 120, now.elapsed,
+            now.wall, now.boot, true, 0, 0, now.wall - 120000, planItemId = "a", planMatchLocked = true)
+        store.save(legacy)
+        val upgraded = store.current()!!
+        assertEquals(listOf("a"), upgraded.planItemIds)
+        assertEquals("a", upgraded.currentSegmentItemId)
+        assertEquals(0, upgraded.currentSegmentStartElapsedSec)
+        assertEquals(120000L, upgraded.elapsedMs(now))
+        val extended = upgraded.copy(planItemIds = listOf("b"), currentSegmentItemId = "c",
+            checkpoints = listOf(FocusCheckpoint("d", 12)), baseLinks = listOf(FocusPlanLink("old", "e", 120)),
+            switchedInSession = true, extendingExisting = true, baseActualSeconds = 120, baseRevision = 5)
+        store.save(extended)
+        assertEquals(extended, store.current())
+        assertEquals(setOf("a", "b", "c", "d", "e"), store.current()!!.referencedPlanItemIds())
+    }
+
+    @Test fun everySingleBindingWriteExportsValidV4AndReplayDoesNotDuplicateLinks() = runBlocking {
+        val repository = backup()
+        suspend fun snapshot() = BackupValidator.parse(repository.exportJson()).data
+        val item = installPlan()
+        focus.start(FocusMode.COUNTDOWN, 1, "研究", planItemId = item.id)
+        val timer = store.current()!!
+        advance(60000)
+        focus.finish()
+        val first = snapshot()
+        assertEquals(FocusPlanLink(timer.sessionId, item.id, 60), first.focusPlanLinks.single())
+        store.save(timer)
+        focus.recover()
+        assertEquals(first.focusPlanLinks, snapshot().focusPlanLinks)
+        focus.delete(timer.sessionId)
+        assertTrue(snapshot().focusPlanLinks.isEmpty())
+        enableOnline()
+        val row = manual("推导补码")
+        val call = request()
+        assertEquals(item.id, snapshot().focusPlanLinks.single().planItemId)
+        call.result.complete(FocusAnalysisResult(1.1, "核验", emptyList(), matchedPlanItemId = item.id,
+            matchedSubsteps = listOf("补码")))
+        withTimeout(5000) { call.job.join() }
+        assertEquals("""["补码"]""", snapshot().focusPlanLinks.single().matchedSubstepsJson)
+        focus.bindPlanItem(row.id, null)
+        assertTrue(snapshot().focusPlanLinks.isEmpty())
+        focus.bindPlanItem(row.id, item.id)
+        assertEquals(FocusPlanLink(row.id, item.id, 1500), snapshot().focusPlanLinks.single())
+        focus.delete(row.id)
+        assertTrue(snapshot().focusPlanLinks.isEmpty())
     }
 }

@@ -11,7 +11,7 @@ fun quickLine(plan: WeeklyPlan?, item: PlanItem?, session: FocusSession? = null,
               date: String = session?.dateKey ?: LocalDate.now().toString(),
               seconds: Long = session?.actualSeconds?.toLong() ?: 0): String {
     val group = item?.groupName?.ifBlank { plan?.sourceLabel.orEmpty() } ?: session?.tag.orEmpty()
-    val title = item?.let { it.code + " " + it.title } ?: session?.tag.orEmpty().ifBlank { "专注" }
+    val title = item?.let { (it.displayCode + " " + it.title).trimStart() } ?: session?.tag.orEmpty().ifBlank { "专注" }
     val note = session?.reflection.orEmpty().ifBlank { item?.externalNote.orEmpty() }
     return listOf(date.takeLast(5).replace('-', '.'), group, "$title · ${seconds / 60} min", note)
         .joinToString(" | ", "| ", " |") { it.cell() }
@@ -44,7 +44,7 @@ data class PlanWeek(
                     val history = focus.filter { it.planItemId == item.id }
                     val status = if (item.externalStatus == PlanItemStatus.DONE) "外部已完成" else "外部未勾选"
                     val mean = if (history.isEmpty()) "—" else "%.2f".format(Locale.ROOT, history.map { it.aiIntensity }.average())
-                    appendLine("- ${item.code.cell()} ${item.title.cell()} · $status · " +
+                    appendLine("- ${item.label.cell()} · $status · " +
                         "${history.sumOf { it.actualSeconds.toLong() } / 60} / ${item.estimatedMinutes} min · 平均 AI 强度 $mean")
                     done.filter { it.planItemId == item.id }.forEach { appendLine("  - 成果 " + it.title.cell()) }
                     history.filter { it.reflection.isNotBlank() }.forEach { appendLine("  - 心得 " + it.reflection.cell().take(120)) }

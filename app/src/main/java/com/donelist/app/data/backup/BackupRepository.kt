@@ -6,6 +6,7 @@ import com.donelist.app.data.local.prefs.UserPreferencesStore
 import com.donelist.app.domain.engine.ActionScoreConfig
 import com.donelist.app.domain.engine.ActionScoreEngine
 import com.donelist.app.domain.engine.StreakEngine
+import com.donelist.app.domain.engine.LogicalDay
 import androidx.room.withTransaction
 import java.io.File
 import java.io.IOException
@@ -50,7 +51,7 @@ class BackupRepository(
         return db.withTransaction {
             BackupData(db.habits().all(), db.doneRecords().all(), db.focusSessions().all(),
                 db.dailySummaries().all(), db.shieldLogs().all(), preferences,
-                db.landmarks().all(), db.tags().all(), db.plans().all(), db.plans().items())
+                db.landmarks().all(), db.tags().all(), db.plans().all(), db.plans().items(), db.plans().links())
         }
     }
 
@@ -69,7 +70,7 @@ class BackupRepository(
             val records = local?.doneRecords.orEmpty().associateBy { it.id }
             val sessions = local?.focusSessions.orEmpty().associateBy { it.id }
             val data = BackupValidator.parse(text, local?.habits.orEmpty().associate { it.id to it.name },
-                sessions, records, local?.unlockedLandmarks.orEmpty().map { it.nodeId }.toSet()).data
+                sessions, local?.unlockedLandmarks.orEmpty().map { it.nodeId }.toSet()).data
             synchronized(this@BackupRepository) { scheduled?.cancel() }
             var stamp = clock.millis()
             while (File(directory, "pre_import_$stamp.json").exists()) stamp++
@@ -84,19 +85,37 @@ class BackupRepository(
         }
     }
 
-    private fun <T> mergePlans(
-        rows: List<T>, remap: MutableMap<String, String>, key: (T) -> Pair<String, String>,
-        id: (T) -> String, time: (T) -> Long
-    ): List<T> {
-        require(rows.distinctBy { id(it) to key(it) }.size == rows.distinctBy(id).size) {
-            "同一 ID 对应多个蓝图条目"
-        }
-        return rows.groupBy(key).values.map { group ->
-            val winner = group.maxWith(compareBy(time, id))
-            group.forEach { remap[id(it)] = id(winner) }
+    private fun mergeItems(
+        local: List<PlanItem>, incoming: List<PlanItem>, planIds: Map<String, String>, itemIds: MutableMap<String, String>
+    ): List<PlanItem> {
+        val renamed = mutableSetOf<String>()
+        val byId = (local + incoming).map { it.copy(planId = planIds.getValue(it.planId)) }
+            .groupBy { it.id }.map { (id, rows) ->
+                require(rows.all { it.planId == rows.first().planId }) { "同一任务 ID 对应多个轨道" }
+                if (rows.any { it.code != rows.first().code }) renamed += id
+                rows.maxWith(compareBy(PlanItem::updatedAt, PlanItem::code))
+            }
+        val localIds = local.map { it.id }.toSet()
+        val incomingIds = incoming.map { it.id }.toSet()
+        return byId.groupBy { it.planId to it.code }.values.map { group ->
+            if (group.size > 1) {
+                require(group.none { it.id in renamed } && group.count { it.id in localIds } == 1 &&
+                    group.count { it.id in incomingIds } == 1) { "改号后与已有任务编号冲突" }
+            }
+            val winner = group.maxWith(compareBy(PlanItem::updatedAt, PlanItem::id))
+            group.forEach { itemIds[it.id] = winner.id }
             winner
         }
     }
+
+    internal fun remapLinks(links: List<FocusPlanLink>, itemIds: Map<String, String>): List<FocusPlanLink> =
+        links.sortedWith(linkOrder).groupBy { itemIds.getValue(it.planItemId) }.map { (id, group) ->
+            val first = group.first().copy(planItemId = id)
+            if (group.size == 1) first else first.copy(
+                allocatedSeconds = group.sumOf { it.allocatedSeconds.toLong() }.toInt(),
+                matchedSubstepsJson = backupJson.encodeToString(group.mergedSteps()),
+                allocationSource = group.maxOf { it.allocationSource })
+        }
 
     private suspend fun applyData(
         data: BackupData, local: BackupData?,
@@ -104,12 +123,49 @@ class BackupRepository(
     ) = with(db) {
         val planIds = mutableMapOf<String, String>()
         val itemIds = mutableMapOf<String, String>()
-        val tracks = mergePlans(local?.weeklyPlans.orEmpty() + data.weeklyPlans, planIds,
-            { it.sourceKey to it.weekStart }, WeeklyPlan::id, WeeklyPlan::updatedAt)
-        val items = mergePlans((local?.planItems.orEmpty() + data.planItems).map {
-            it.copy(planId = planIds.getValue(it.planId))
-        }, itemIds, { it.planId to it.code }, PlanItem::id, PlanItem::updatedAt)
-        // Compute both maps before changing any row. Room rolls back the entire replacement on failure.
+        val allPlans = local?.weeklyPlans.orEmpty() + data.weeklyPlans
+        require(allPlans.groupBy { it.id }.values.all { rows ->
+            rows.distinctBy { it.sourceKey to it.weekStart }.size == 1
+        }) { "同一轨道 ID 对应多个来源或周次" }
+        val tracks = allPlans.groupBy { it.sourceKey to it.weekStart }.values.map { group ->
+            val winner = group.maxWith(compareBy(WeeklyPlan::updatedAt, WeeklyPlan::id))
+            group.forEach { planIds[it.id] = winner.id }
+            winner
+        }
+        val items = mergeItems(local?.planItems.orEmpty(), data.planItems, planIds, itemIds)
+        val newFocus = data.focusSessions.filter { it.updatedAt > (localFocus[it.id]?.updatedAt ?: -1) }
+            .associateBy { it.id }
+        val links = (local?.focusPlanLinks.orEmpty().filterNot { it.sessionId in newFocus } +
+            data.focusPlanLinks.filter { it.sessionId in newFocus }).groupBy { it.sessionId }
+            .mapValues { remapLinks(it.value, itemIds) }
+        val focus = (localFocus + newFocus).mapValues { (id, session) -> session.withLinks(links[id].orEmpty()) }
+
+        // Filter machine outputs by origin before UUID arbitration. Edited records survive either way.
+        fun DoneRecord.machineChild() = isAiExtracted && !userEdited && sourceFocusId != null
+        // An old backup may be the only source of a summary for a day the winning focus left.
+        val discardedDays = data.focusSessions.filter { focus.getValue(it.id).dateKey != it.dateKey }
+            .mapTo(mutableSetOf()) { it.dateKey }
+        val records = localRecords.filterValues { !it.machineChild() || it.sourceFocusId !in newFocus }.toMutableMap()
+        for (row in data.doneRecords) {
+            if (row.machineChild() && row.sourceFocusId !in newFocus) {
+                if (row.id !in records) discardedDays += row.dateKey
+                continue
+            }
+            if (row.winsMergeAgainst(records[row.id])) records[row.id] = row
+        }
+        val changed = mutableSetOf<String>()
+        val aligned = records.values.map { row ->
+            val day = row.sourceFocusId?.let { focus.getValue(it).dateKey } ?: row.dateKey
+            if (day != row.dateKey) {
+                changed += row.dateKey
+                changed += day
+            }
+            row.copy(dateKey = day, planItemId = row.planItemId?.let(itemIds::getValue))
+        }
+        val allLinks = links.values.flatten()
+        BackupValidator.checkLinks(focus, aligned, allLinks, items.map { it.id }.toSet())
+
+        // All references now point to the winners. Replace the groups in the same Room transaction.
         plans().clearItems()
         plans().clearPlans()
         plans().save(tracks)
@@ -125,10 +181,11 @@ class BackupRepository(
         }
         val localHabits = local?.habits.orEmpty().associateBy { it.id }
         habits().save(data.habits.filter { it.updatedAt > (localHabits[it.id]?.updatedAt ?: -1) })
-        val changed = mutableSetOf<String>()
-        val newRecords = data.doneRecords.filter { it.winsMergeAgainst(localRecords[it.id]) }
-        val newFocus = data.focusSessions.filter { it.updatedAt > (localFocus[it.id]?.updatedAt ?: -1) }
-        for (row in newRecords) {
+        for (id in localRecords.keys - records.keys) {
+            changed += localRecords.getValue(id).dateKey
+            doneRecords().delete(id)
+        }
+        for (row in aligned) {
             val old = localRecords[row.id]
             if (old != null && old.dateKey == row.dateKey && old.sourceFocusId == row.sourceFocusId &&
                 old.habitId == row.habitId && old.recordMode == row.recordMode && old.quantity == row.quantity &&
@@ -137,21 +194,17 @@ class BackupRepository(
             changed += row.dateKey
             localRecords[row.id]?.let { changed += it.dateKey }
         }
-        for (row in newFocus) {
+        for (row in newFocus.values) {
             val old = localFocus[row.id]
             if (old != null && old.dateKey == row.dateKey && old.actualSeconds == row.actualSeconds &&
                 ActionScoreEngine.efficiency(old) == ActionScoreEngine.efficiency(row)) continue
             changed += row.dateKey
             localFocus[row.id]?.let { changed += it.dateKey }
         }
-        val records = localRecords + newRecords.associateBy { it.id }
-        val focus = localFocus + newFocus.associateBy { it.id }
-        doneRecords().save(records.values.map { row ->
-            row.copy(planItemId = row.planItemId?.let(itemIds::getValue))
-        }.filter { it != localRecords[it.id] })
-        focusSessions().save(focus.values.map { row ->
-            row.copy(planItemId = row.planItemId?.let(itemIds::getValue))
-        }.filter { it != localFocus[it.id] })
+        doneRecords().save(aligned.filter { it != localRecords[it.id] })
+        focusSessions().save(focus.values.filter { it != localFocus[it.id] })
+        plans().clearLinks()
+        plans().saveLinks(allLinks)
         focusSessions().settlePending()
 
         val nodes = local?.unlockedLandmarks.orEmpty().associateBy { it.nodeId }.toMutableMap()
@@ -168,7 +221,11 @@ class BackupRepository(
         // Resolve text conflicts independently of statistics, including on unchanged v1 days.
         val summaries = local?.dailySummaries.orEmpty().associateBy { it.dateKey }.toMutableMap()
         val winners = data.dailySummaries.mapNotNull { incoming ->
-            val old = summaries[incoming.dateKey] ?: return@mapNotNull incoming
+            val old = summaries[incoming.dateKey]
+            if (old == null) {
+                if (incoming.dateKey in discardedDays) changed += incoming.dateKey
+                return@mapNotNull incoming
+            }
             val wins = if (old.isUserLocked != incoming.isUserLocked) incoming.isUserLocked
                 else incoming.updatedAt > old.updatedAt
             if (!wins) return@mapNotNull null
@@ -180,11 +237,11 @@ class BackupRepository(
         winners.forEach { summaries[it.dateKey] = it }
 
         restoreStatsAndShields(summaries, changed.takeIf { local != null },
-            data.streakShieldLogs + local?.streakShieldLogs.orEmpty())
+            data.streakShieldLogs + local?.streakShieldLogs.orEmpty(), data.preferences.dayCutoffHour)
     }
 
     private suspend fun restoreStatsAndShields(
-        summaries: Map<String, DailySummary>, changed: Set<String>?, logs: List<StreakShieldLog>
+        summaries: Map<String, DailySummary>, changed: Set<String>?, logs: List<StreakShieldLog>, cutoffHour: Int
     ) = with(db) {
         val records = doneRecords().all().groupBy { it.dateKey }
         val sessions = focusSessions().all().groupBy { it.dateKey }
@@ -209,7 +266,7 @@ class BackupRepository(
                 tasks.size, updatedAt)
         }
         val previous = logs.associateBy { it.dateKey }
-        val streak = StreakEngine.calculate(active, LocalDate.now(clock))
+        val streak = StreakEngine.calculate(active, LogicalDay.today(cutoffHour, clock))
         shieldLogs().save(streak.protectedDates.map {
             val key = it.toString()
             StreakShieldLog(key, createdAt = previous[key]?.createdAt ?: clock.millis())
@@ -240,8 +297,9 @@ class BackupRepository(
 
     internal suspend fun saveAutoBackup() = withContext(Dispatchers.IO) {
         coordinator.mutex.withLock {
-            val day = LocalDate.now(clock).toString()
-            writeSnapshot("auto_$day.json", 7, encode(readData()))
+            val data = readData()
+            val day = LogicalDay.today(data.preferences.dayCutoffHour, clock).toString()
+            writeSnapshot("auto_$day.json", 7, encode(data))
             prefs.update { it.copy(lastAutoBackupDate = day) }
         }
     }

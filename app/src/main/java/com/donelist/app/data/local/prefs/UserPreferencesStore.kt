@@ -29,7 +29,10 @@ data class UserPreferences(
     val focusVibrateEnabled: Boolean = true,
     val lastAutoBackupDate: String? = null,
     val colorPalette: ColorPalette = ColorPalette.EMERALD,
-    val countdownBreakReminder: Boolean = false
+    val countdownBreakReminder: Boolean = false,
+    val dayCutoffHour: Int = 0,
+    val hideCompletedBlueprint: Boolean = false,
+    val skipCompletedOnImport: Boolean = false
 )
 
 class UserPreferencesStore(private val store: DataStore<Preferences>) {

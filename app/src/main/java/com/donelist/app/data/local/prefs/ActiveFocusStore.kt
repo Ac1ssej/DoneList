@@ -1,6 +1,7 @@
 package com.donelist.app.data.local.prefs
 
 import android.content.Context
+import com.donelist.app.data.local.entity.FocusPlanLink
 import android.os.SystemClock
 import android.provider.Settings
 import androidx.datastore.core.DataStore
@@ -26,6 +27,9 @@ data class FocusTime(val elapsed: Long, val wall: Long, val boot: Int) {
 }
 
 @Serializable
+data class FocusCheckpoint(val planItemId: String, val seconds: Int)
+
+@Serializable
 data class ActiveFocus(
     val sessionId: String,
     val phase: Phase,
@@ -43,8 +47,20 @@ data class ActiveFocus(
     val partialMs: Int = 0,
     val breakAfterFocus: Boolean = false,
     val planItemId: String? = null,
-    val planMatchLocked: Boolean = false
+    val planMatchLocked: Boolean = false,
+    val planItemIds: List<String> = emptyList(),
+    val currentSegmentItemId: String? = null,
+    val currentSegmentStartElapsedSec: Int = 0,
+    val checkpoints: List<FocusCheckpoint> = emptyList(),
+    val switchedInSession: Boolean = false,
+    val extendingExisting: Boolean = false,
+    val baseActualSeconds: Int = 0,
+    val baseRevision: Long = 0,
+    val baseLinks: List<FocusPlanLink> = emptyList()
 ) {
+    fun referencedPlanItemIds() = (planItemIds + listOfNotNull(planItemId, currentSegmentItemId) +
+        checkpoints.map { it.planItemId } + baseLinks.map { it.planItemId }).toSet()
+
     enum class Phase { FOCUS, BREAK }
 
     val expectedEndWallMs get() = anchorWallMs + (plannedSeconds - accumulatedSeconds) * 1000L - partialMs
@@ -71,7 +87,10 @@ class ActiveFocusStore(private val store: DataStore<Preferences>) {
             put("mode", "COUNTDOWN")
             if ("breakAfterFocus" !in timer) put("breakAfterFocus", true)
         } else timer
-        Json.decodeFromJsonElement<ActiveFocus>(migrated)
+        val value = Json.decodeFromJsonElement<ActiveFocus>(migrated)
+        val id = value.planItemId
+        if (id != null && value.planItemIds.isEmpty()) value.copy(planItemIds = listOf(id),
+            currentSegmentItemId = id, currentSegmentStartElapsedSec = 0) else value
     }
     suspend fun current() = data.first()
     suspend fun pendingResets() = store.data.first()[resets] ?: 0

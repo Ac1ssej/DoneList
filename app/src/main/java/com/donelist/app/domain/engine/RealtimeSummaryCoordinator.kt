@@ -4,6 +4,7 @@ import androidx.room.withTransaction
 import com.donelist.app.data.ai.*
 import com.donelist.app.data.local.DoneListDatabase
 import com.donelist.app.data.local.entity.DailySummary
+import com.donelist.app.data.local.entity.displayCode
 import com.donelist.app.domain.model.SummarySource
 import java.security.MessageDigest
 import java.time.LocalDate
@@ -78,19 +79,19 @@ class RealtimeSummaryCoordinator(
         val plans = db.plans().covering(day).map { plan ->
             WeeklyPlanSummaryInput(plan.sourceLabel, plan.weekTheme, plan.weeklyContext,
                 items.values.filter { it.planId == plan.id }.map {
-                    PlanProgress(it.code, it.title, db.plans().seconds(it.id) / 60, it.estimatedMinutes)
+                    PlanProgress(it.displayCode, it.title, db.plans().seconds(it.id) / 60, it.estimatedMinutes)
                 })
         }
         return SummaryContext(
             day, records.map {
                 ScoredTask(it.input(), it.difficultyScore, it.taskRawScore, localTime(it.completedAt),
                     it.tag, it.sourceFocusId?.let(orders::get),
-                    items[it.planItemId]?.code.orEmpty(), items[it.planItemId]?.title.orEmpty())
+                    items[it.planItemId]?.displayCode.orEmpty(), items[it.planItemId]?.title.orEmpty())
             },
             sessions.mapIndexed { index, row ->
                 FocusInput(row.mode, row.tag, row.actualSeconds, row.flowState, row.efficiencyFactor,
                     index + 1, row.timeRange(), row.reflection, row.aiIntensity, row.source,
-                    items[row.planItemId]?.code.orEmpty(), items[row.planItemId]?.title.orEmpty())
+                    items[row.planItemId]?.displayCode.orEmpty(), items[row.planItemId]?.title.orEmpty())
             },
             today?.actionScore ?: 0, today?.focusEfficiency ?: 1.0, week.sumOf { it.actionScore } / 7.0,
             week.count { StreakEngine.isActive(it.doneCount, it.focusTotalSeconds) }, plans

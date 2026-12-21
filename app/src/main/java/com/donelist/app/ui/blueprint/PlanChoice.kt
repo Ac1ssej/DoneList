@@ -28,7 +28,6 @@ internal fun Context.copyText(value: String) {
 
 internal fun Context.copyPrompt() = copyText(assets.open("plan-prompt.txt").bufferedReader().use { it.readText() })
 
-internal val PlanItem.label get() = "$code · $title"
 
 @Composable
 internal fun PlanChoice(date: LocalDate, vm: TodayViewModel, id: String?, locked: Boolean,

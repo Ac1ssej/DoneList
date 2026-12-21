@@ -1,8 +1,7 @@
 package com.donelist.app.data.backup
 
 import com.donelist.app.domain.engine.ActionScoreConfig as C
-import com.donelist.app.data.local.entity.DoneRecord
-import com.donelist.app.data.local.entity.FocusSession
+import com.donelist.app.data.local.entity.*
 import com.donelist.app.domain.engine.GrowthMapEngine
 import com.donelist.app.domain.model.FocusMode
 import com.donelist.app.domain.model.FocusSource
@@ -21,7 +20,6 @@ object BackupValidator {
         text: String,
         localHabitNames: Map<String, String> = emptyMap(),
         localFocus: Map<String, FocusSession> = emptyMap(),
-        localRecords: Map<String, DoneRecord> = emptyMap(),
         localLandmarks: Set<String> = emptySet()
     ): Backup {
         val root = BackupSchemaMigrator.migrate(backupJson.parseToJsonElement(text).jsonObject, localHabitNames)
@@ -31,7 +29,10 @@ object BackupValidator {
         // Reject missing row fields (especially generated IDs) and quoted numeric/boolean values.
         checkShape(root, backupJson.encodeToJsonElement(backup))
         validate(backup.data, localHabitNames.keys)
-        checkLinks(backup.data, localFocus, localRecords)
+        with(backup.data) {
+            val sessions = focusSessions.associateBy { it.id }
+            checkLinks(sessions, doneRecords, focusPlanLinks, planItems.map { it.id }.toSet(), localFocus)
+        }
         val nodes = backup.data.unlockedLandmarks
         val ids = nodes.map { it.nodeId }.toSet()
         require(ids.size == nodes.size)
@@ -46,22 +47,31 @@ object BackupValidator {
         return backup
     }
 
-    private fun checkLinks(
-        data: BackupData, localFocus: Map<String, FocusSession>, localRecords: Map<String, DoneRecord>
+    internal fun checkLinks(
+        sessions: Map<String, FocusSession>, records: Collection<DoneRecord>, links: List<FocusPlanLink>,
+        itemIds: Set<String>, fallback: Map<String, FocusSession> = emptyMap()
     ) {
-        val sessions = localFocus.toMutableMap()
-        for (row in data.focusSessions) {
-            if (row.updatedAt > (sessions[row.id]?.updatedAt ?: -1)) sessions[row.id] = row
+        for (record in records) {
+            val id = record.sourceFocusId ?: continue
+            require((sessions[id] ?: fallback[id])?.dateKey == record.dateKey) { "完成记录与来源专注必须存在且同日" }
         }
-        fun check(record: DoneRecord) {
-            val id = record.sourceFocusId ?: return
-            require(sessions[id]?.dateKey == record.dateKey) { "完成记录与来源专注必须存在且同日" }
-        }
-        val incoming = data.doneRecords.associateBy { it.id }
-        data.doneRecords.forEach(::check)
-        // A winning focus move must not strand a local child that survives this merge.
-        localRecords.values.forEach {
-            if (incoming[it.id]?.winsMergeAgainst(it) != true) check(it)
+        val groups = links.groupBy { it.sessionId }
+        require(groups.keys.all { it in sessions })
+        for (session in sessions.values) {
+            val rows = groups[session.id].orEmpty()
+            require(rows.size <= 5 && rows.distinctBy { it.planItemId }.size == rows.size)
+            if (rows.isEmpty()) {
+                require(session.planItemId == null)
+                continue
+            }
+            for (link in rows) {
+                require(link.planItemId in itemIds && link.allocatedSeconds >= 0 && link.sortOrder >= 0)
+                steps(link.matchedSubstepsJson)
+            }
+            require(rows.sumOf { it.allocatedSeconds.toLong() } == session.actualSeconds.toLong())
+            val ordered = rows.sortedWith(linkOrder)
+            require(session.planItemId == ordered.first().planItemId)
+            require(steps(session.matchedSubstepsJson).map { it.jsonPrimitive.content } == ordered.mergedSteps())
         }
     }
 
@@ -101,6 +111,10 @@ object BackupValidator {
 
     private fun Double.positive() = isFinite() && this > 0.0
 
+    private fun steps(raw: String) = Json.parseToJsonElement(raw).jsonArray.also { array ->
+        require(array.all { it is JsonPrimitive && it.isString })
+    }
+
     private fun validate(data: BackupData, localHabitIds: Set<String>) = with(data) {
         val planIds = weeklyPlans.map { it.id }.toSet()
         require(planIds.size == weeklyPlans.size && weeklyPlans.distinctBy { it.sourceKey to it.weekStart }.size == weeklyPlans.size)
@@ -112,9 +126,6 @@ object BackupValidator {
         }
         val itemIds = planItems.map { it.id }.toSet()
         require(itemIds.size == planItems.size && planItems.distinctBy { it.planId to it.code }.size == planItems.size)
-        fun steps(raw: String) = Json.parseToJsonElement(raw).jsonArray.also { array ->
-            require(array.all { it is JsonPrimitive && it.isString })
-        }
         for (i in planItems) with(i) {
             require(id.isNotBlank() && planId in planIds && code.isNotBlank() && title.isNotBlank())
             require(estimatedMinutes in 1..2880 && difficultyAnchor in 0.6..2.0 && steps(substepsJson).size <= 10)
@@ -173,6 +184,7 @@ object BackupValidator {
         require(hiddenTags.distinctBy { it.tag.trim() }.size == hiddenTags.size)
         require(hiddenTags.all { it.tag.isNotBlank() && it.hiddenAt >= 0 })
         with(preferences) {
+            require(dayCutoffHour in 0..4)
             require(aiModel.isNotBlank() && aiBaseUrl.isNotBlank())
             require(defaultFocusMinutes > 0 && pomodoroBreakMinutes > 0)
             lastAutoBackupDate?.let(::date)

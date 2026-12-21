@@ -79,7 +79,10 @@ internal fun ItemEditor(item: PlanItem, tracks: List<WeeklyPlan>, vm: TodayViewM
                 row = row.copy(planId = tracks[it].id)
             }
             TextButton(newTrack) { Text("＋ 新建轨道") }
-        } else Text(tracks.find { it.id == row.planId }?.sourceLabel.orEmpty() + " · " + row.code)
+        } else {
+            val track = tracks.find { it.id == row.planId }?.sourceLabel.orEmpty()
+            Text(if (row.isAutoCode) track else "$track · ${row.displayCode}")
+        }
         OutlinedTextField(row.title, { row = row.copy(title = it) }, Modifier.fillMaxWidth().testTag("planTitle"),
             singleLine = true, label = { Text("任务标题") })
         TagField(row.tag, vm, required = true) { row = row.copy(tag = it) }

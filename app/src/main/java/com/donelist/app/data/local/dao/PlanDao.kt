@@ -37,7 +37,8 @@ interface PlanDao {
     @Query("""SELECT i.* FROM plan_items i JOIN weekly_plans p ON p.id=i.plan_id
         WHERE :date BETWEEN p.week_start AND p.week_end AND i.is_archived=0""")
     suspend fun candidates(date: String): List<PlanItem>
-    @Query("""SELECT EXISTS(SELECT 1 FROM focus_sessions WHERE plan_item_id=:id)
+    @Query("""SELECT EXISTS(SELECT 1 FROM focus_plan_links WHERE plan_item_id=:id)
+        OR EXISTS(SELECT 1 FROM focus_sessions WHERE plan_item_id=:id)
         OR EXISTS(SELECT 1 FROM done_records WHERE plan_item_id=:id)""")
     suspend fun referenced(id: String): Boolean
     @Upsert suspend fun save(plans: List<WeeklyPlan>)
@@ -47,12 +48,24 @@ interface PlanDao {
     @Query("DELETE FROM plan_items") suspend fun clearItems()
     @Query("DELETE FROM weekly_plans") suspend fun clearPlans()
 
-    @Query("""UPDATE focus_sessions SET plan_item_id=NULL, plan_match_locked=0,
-        revision=revision+1, updated_at=max(updated_at+1,:now),
-        extraction_status=CASE WHEN extraction_status='PENDING' THEN 'DONE' ELSE extraction_status END
-        WHERE plan_item_id=:id""")
-    suspend fun releaseSessions(id: String, now: Long)
+    @Query("""UPDATE plan_items SET external_status='DONE', updated_at=max(updated_at+1,:now)
+        WHERE id=:id AND is_archived=0 AND external_status!='DONE'""")
+    suspend fun markDone(id: String, now: Long): Int
+
+    @Query("SELECT * FROM focus_plan_links ORDER BY session_id, sort_order, plan_item_id")
+    suspend fun links(): List<FocusPlanLink>
+    @Query("SELECT * FROM focus_plan_links WHERE session_id=:id ORDER BY sort_order, plan_item_id")
+    suspend fun linksForSession(id: String): List<FocusPlanLink>
+    @Upsert suspend fun saveLinks(links: List<FocusPlanLink>)
+    @Query("DELETE FROM focus_plan_links WHERE session_id=:id")
+    suspend fun deleteLinks(id: String)
+    @Query("DELETE FROM focus_plan_links") suspend fun clearLinks()
+
+    @Query("SELECT DISTINCT session_id FROM focus_plan_links WHERE plan_item_id IN (:ids)")
+    suspend fun linkedSessionIds(ids: List<String>): List<String>
+    @Query("DELETE FROM focus_plan_links WHERE plan_item_id IN (:ids)")
+    suspend fun releaseLinks(ids: List<String>)
     @Query("""UPDATE done_records SET plan_item_id=NULL, revision=revision+1, updated_at=max(updated_at+1,:now)
-        WHERE plan_item_id=:id""")
-    suspend fun releaseRecords(id: String, now: Long)
+        WHERE plan_item_id IN (:ids)""")
+    suspend fun releaseRecords(ids: List<String>, now: Long)
 }
