@@ -77,8 +77,11 @@ class TodayViewModel(application: Application) : AndroidViewModel(application) {
                 action()
             } catch (e: CancellationException) {
                 throw e
-            } catch (_: Exception) {
-                messages.send("操作未完成，请检查输入或存储空间")
+            } catch (e: Exception) {
+                messages.send(when (e.message) {
+                    "请先结束或重置当前续时后再删除关联任务" -> e.message!!
+                    else -> "操作未完成，请检查输入或存储空间"
+                })
             }
         }
     }

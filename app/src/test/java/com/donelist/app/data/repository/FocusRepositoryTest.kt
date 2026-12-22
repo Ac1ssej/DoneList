@@ -963,4 +963,37 @@ class FocusRepositoryTest {
         assertEquals(120, db.plans().linksForSession(row.id).single().allocatedSeconds)
         assertEquals(1, reminders.size)
     }
+
+    @Test fun activeExtensionBlocksDeletingLinkedItemOrTrackWithoutLosingExtendedTime() = runBlocking {
+        val (a, b) = pair()
+        val otherTrack = WeeklyPlan(sourceKey = "other", sourceLabel = "其他", weekStart = day, weekEnd = day, createdAt = 1)
+        val unrelated = a.copy(id = "u1", planId = otherTrack.id, code = "U-1", title = "无关项")
+        db.plans().save(listOf(otherTrack))
+        db.plans().saveItems(listOf(unrelated))
+        val plans = PlanRepository(db, gate.mutex,
+            { store.current()?.referencedPlanItemIds().orEmpty() },
+            extendingSession = { store.current()?.takeIf { it.extendingExisting }?.sessionId }) {}
+        focus.start(FocusMode.COUNTDOWN, 25, "", planItemIds = listOf(a.id, b.id))
+        advance(1500000)
+        focus.recover()
+        val base = session()
+        assertEquals(1500, base.actualSeconds)
+        assertTrue(focus.extendSession(base.id, 10))
+        advance(480000)
+        val itemError = runCatching { plans.deleteItem(a.id) }.exceptionOrNull()
+        assertTrue(itemError is IllegalStateException && itemError.message == "请先结束或重置当前续时后再删除关联任务")
+        val trackError = runCatching { plans.deletePlan(a.planId) }.exceptionOrNull()
+        assertTrue(trackError is IllegalStateException && trackError.message == "请先结束或重置当前续时后再删除关联任务")
+        plans.deleteItem(unrelated.id)
+        assertNull(db.plans().item(unrelated.id))
+        assertNotNull(db.plans().item(a.id))
+        assertNotNull(db.plans().plan(a.planId))
+        focus.recover()
+        assertNotNull(store.current())
+        advance(120000)
+        focus.recover()
+        assertNull(store.current())
+        assertEquals(2100, session().actualSeconds)
+        assertEquals(2100, db.plans().linksForSession(base.id).sumOf { it.allocatedSeconds })
+    }
 }

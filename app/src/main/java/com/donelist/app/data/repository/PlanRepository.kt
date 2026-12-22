@@ -22,7 +22,9 @@ data class PlanPreview(
 
 class PlanRepository(
     private val db: DoneListDatabase, private val mutex: Mutex,
-    private val activeItems: suspend () -> Set<String>, private val onDataChanged: () -> Unit
+    private val activeItems: suspend () -> Set<String>,
+    private val extendingSession: suspend () -> String? = { null },
+    private val onDataChanged: () -> Unit
 ) {
     private val dao = db.plans()
 
@@ -154,6 +156,13 @@ class PlanRepository(
         // A manually maintained track can exceed SQLite's bind parameter limit.
         val batches = items.map { it.id }.chunked(900)
         val affected = batches.flatMap { dao.linkedSessionIds(it) }.toSet()
+        val extending = extendingSession()
+        if (extending != null) {
+            val active = activeItems()
+            check(extending !in affected && items.none { it.id in active }) {
+                "请先结束或重置当前续时后再删除关联任务"
+            }
+        }
         batches.forEach {
             dao.releaseLinks(it)
             dao.releaseRecords(it, now)

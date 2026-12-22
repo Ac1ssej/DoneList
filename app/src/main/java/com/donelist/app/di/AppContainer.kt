@@ -38,7 +38,8 @@ class AppContainer(private val context: Context) {
         focusActive = { activeFocus.current() != null },
         cancelPendingTasks = ::cancelPendingTasks
     )
-    val plans = PlanRepository(database, imports.mutex, { activeFocus.current()?.referencedPlanItemIds().orEmpty() }, ::onDataChanged)
+    val plans = PlanRepository(database, imports.mutex, { activeFocus.current()?.referencedPlanItemIds().orEmpty() },
+        extendingSession = { activeFocus.current()?.takeIf { it.extendingExisting }?.sessionId }, onDataChanged = ::onDataChanged)
     val done = DoneRepository(database, ai, summaries, scope, imports.mutex, ::onDataChanged,
         cutoffHour = { preferences.current().dayCutoffHour })
 

@@ -953,4 +953,41 @@ class BackupRepositoryTest {
         repo.importJson(json(old), MERGE_BY_UUID)
         assertEquals(result, exported())
     }
+
+    @Test fun mergeIntoEmptyDbPreservesUntouchedHistoricalScoresAndV1RulesVersion() = runBlocking {
+        val rawV21 = requireNotNull(javaClass.classLoader!!.getResource("v2.1.0.json")).readText()
+        repo.importJson(json(empty), REPLACE_ALL)
+        repo.importJson(rawV21, MERGE_BY_UUID)
+        val mergedV21 = exported()
+        assertEquals(83, mergedV21.dailySummaries.single().actionScore)
+        repo.importJson(rawV21, MERGE_BY_UUID)
+        assertEquals(mergedV21, exported())
+
+        val v1Day = "2025-11-20"
+        val v1Record = done.copy(id = UUID.randomUUID().toString(), dateKey = v1Day,
+            taskRawScore = 20.0, difficultyScore = 1.0, quantity = 1.0, completedAt = 100)
+        val v1Focus = FocusSession(dateKey = v1Day, mode = FocusMode.COUNTDOWN, plannedSeconds = 1500,
+            actualSeconds = 300, flowState = FlowState.DISTRACTED, efficiencyFactor = 0.70,
+            startedAt = 1000, endedAt = 301000, updatedAt = 301000)
+        val v1Summary = DailySummary(dateKey = v1Day, scoreRulesVersion = 1, actionScore = 17,
+            taskRawTotal = 20.0, focusTotalSeconds = 300, focusEfficiency = 0.75, focusBaseScore = 4.0,
+            doneCount = 1, summaryText = "v1历史", summarySource = SummarySource.AI_OFFLINE, updatedAt = 400000)
+        val v1Backup = empty.copy(habits = listOf(habit), doneRecords = listOf(v1Record),
+            focusSessions = listOf(v1Focus), dailySummaries = listOf(v1Summary))
+        repo.importJson(json(empty), REPLACE_ALL)
+        repo.importJson(json(v1Backup), MERGE_BY_UUID)
+        val mergedV1 = exported()
+        val preserved = mergedV1.dailySummaries.single { it.dateKey == v1Day }
+        assertEquals(17, preserved.actionScore)
+        assertEquals(1, preserved.scoreRulesVersion)
+        repo.importJson(json(v1Backup), MERGE_BY_UUID)
+        assertEquals(mergedV1, exported())
+
+        val extra = done.copy(id = UUID.randomUUID().toString(), dateKey = v1Day,
+            taskRawScore = 20.0, completedAt = 500, updatedAt = 500)
+        repo.importJson(json(empty.copy(habits = listOf(habit), doneRecords = listOf(extra))), MERGE_BY_UUID)
+        val mixed = exported().dailySummaries.single { it.dateKey == v1Day }
+        assertEquals(2, mixed.doneCount)
+        assertEquals(2, mixed.scoreRulesVersion)
+    }
 }

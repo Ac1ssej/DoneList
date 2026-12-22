@@ -274,10 +274,10 @@ fun BlueprintScreen(today: LocalDate, vm: TodayViewModel, notices: SnackbarHostS
         AlertDialog(onDismissRequest = { deleting = null }, title = { Text(if (whole) "删除轨道及其任务？" else "删除任务？") },
             text = { Text("只解除挂靠，专注、成果和历史得分都会保留。") },
             confirmButton = { TextButton({
+                deleting = null
                 vm.submit {
                     if (whole) vm.plans.deletePlan(id) else vm.plans.deleteItem(id)
                     details = null
-                    deleting = null
                 }
             }) { Text("确认删除") } },
             dismissButton = { TextButton({ deleting = null }) { Text("取消") } })

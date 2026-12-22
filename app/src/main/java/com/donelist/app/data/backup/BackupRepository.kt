@@ -236,6 +236,32 @@ class BackupRepository(
         dailySummaries().save(winners)
         winners.forEach { summaries[it.dateKey] = it }
 
+        if (local != null) {
+            val localDays = local.dailySummaries.mapTo(mutableSetOf()) { it.dateKey }.apply {
+                localRecords.values.forEach { add(it.dateKey) }
+                localFocus.values.forEach { add(it.dateKey) }
+            }
+            val incomingRecords = data.doneRecords.groupBy { it.dateKey }
+            val incomingFocus = data.focusSessions.groupBy { it.dateKey }
+            val finalRecords = aligned.groupBy { it.dateKey }
+            val finalFocus = focus.values.groupBy { it.dateKey }
+            for (summary in data.dailySummaries) {
+                val day = summary.dateKey
+                if (day in localDays || day in discardedDays) continue
+                val incR = incomingRecords[day].orEmpty()
+                val finR = finalRecords[day].orEmpty()
+                val incF = incomingFocus[day].orEmpty()
+                val finF = finalFocus[day].orEmpty()
+                val incRIds = incR.mapTo(mutableSetOf()) { it.id }
+                val incFIds = incF.mapTo(mutableSetOf()) { it.id }
+                val untouchedRecords = finR.size == incR.size && finR.all { it.id in incRIds && it.id !in localRecords }
+                val untouchedFocus = finF.size == incF.size && finF.all { it.id in incFIds && it.id !in localFocus }
+                val countsMatch = summary.doneCount == finR.size &&
+                    summary.focusTotalSeconds == finF.sumOf { it.actualSeconds.toLong() }
+                if (untouchedRecords && untouchedFocus && countsMatch) changed -= day
+            }
+        }
+
         restoreStatsAndShields(summaries, changed.takeIf { local != null },
             data.streakShieldLogs + local?.streakShieldLogs.orEmpty(), data.preferences.dayCutoffHour)
     }
