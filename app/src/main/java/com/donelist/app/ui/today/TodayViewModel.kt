@@ -14,6 +14,11 @@ import kotlinx.coroutines.flow.*
 class TodayViewModel(application: Application) : AndroidViewModel(application) {
     private val container = (application as DoneListApplication).container
     val plans = container.plans
+    val catalog = plans.catalog.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+    val links = container.database.plans().observeLinks().map { rows -> rows.groupBy { it.sessionId } }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
+    fun weekSummaries(start: java.time.LocalDate) =
+        container.database.dailySummaries().memories((0L..6L).map { start.plusDays(it).toString() })
     val deepSeek = container.deepSeek
     val done = container.done
     val focus = container.focus

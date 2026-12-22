@@ -8,7 +8,8 @@ import com.donelist.app.data.repository.FocusRepository
 import com.donelist.app.service.remind
 import com.donelist.app.service.updateTimer
 import com.donelist.app.widget.DoneListWidget
-import java.time.LocalDate
+import com.donelist.app.domain.engine.LogicalDay
+import com.donelist.app.widget.DayCutoffReceiver
 import com.donelist.app.data.ai.HybridAiRouter
 import com.donelist.app.data.repository.DoneRepository
 import com.donelist.app.domain.engine.RealtimeSummaryCoordinator
@@ -47,18 +48,18 @@ class AppContainer(private val context: Context) {
 
     fun recoverTimer(visible: Boolean = false) = scope.launch { focus.recover(visible) }
 
-    val widgetDay = MutableStateFlow(LocalDate.now().toString())
+    val widgetDay = MutableStateFlow("")
 
-    fun refreshWidget() {
-        widgetDay.value = LocalDate.now().toString()
-        scope.launch {
-            try {
-                DoneListWidget().updateAll(context)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                // A missing or unavailable widget host must not interrupt a database write.
-            }
+    fun refreshWidget() = scope.launch {
+        val cutoff = preferences.current().dayCutoffHour
+        widgetDay.value = LogicalDay.today(cutoff).toString()
+        DayCutoffReceiver.schedule(context, cutoff)
+        try {
+            DoneListWidget().updateAll(context)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // A missing or unavailable widget host must not interrupt a database write.
         }
     }
 

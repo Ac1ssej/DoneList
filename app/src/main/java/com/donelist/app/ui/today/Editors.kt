@@ -18,7 +18,8 @@ import androidx.compose.ui.unit.dp
 import com.donelist.app.data.local.entity.*
 import com.donelist.app.domain.model.*
 import java.time.LocalDate
-import java.time.LocalTime
+import com.donelist.app.domain.engine.LogicalDay
+import com.donelist.app.ui.blueprint.PlanChoice
 import java.time.ZoneId
 import kotlin.math.roundToInt
 
@@ -108,16 +109,23 @@ internal fun RecordEditor(day: String, old: DoneRecord?, vm: TodayViewModel, clo
     var confirmDelete by remember { mutableStateOf(false) }
     var supplement by remember { mutableStateOf(false) }
     val date = LocalDate.parse(day)
+    val cutoff = vm.preferences.collectAsState().value?.dayCutoffHour ?: 0
+    var planId by remember { mutableStateOf(old?.planItemId) }
+    var locked by remember { mutableStateOf(old?.planMatchLocked == true) }
     if (supplement) {
         ManualSessionSheet(date, vm, tag, listOf(title, reflection).filter { it.isNotBlank() }.joinToString("。"), close = close)
         return
     }
-    val heading = if (old != null) "编辑记录" else if (date == LocalDate.now()) "随手记" else "补记 · $day"
+    val heading = if (old != null) "编辑记录" else if (date == LogicalDay.today(cutoff)) "随手记" else "补记 · $day"
     Sheet(heading, close) {
         if (old == null) TextButton(onClick = { supplement = true }) { Text("改为补录一段专注 →") }
         OutlinedTextField(title, { title = it }, Modifier.fillMaxWidth().testTag("taskTitle"),
             label = { Text("一句话做了什么") }, singleLine = true)
         TagField(tag, vm) { tag = it }
+        if (old?.sourceFocusId == null) PlanChoice(date, vm, planId, locked, allowAuto = old?.planMatchLocked != true) { item, lock ->
+            planId = item?.id
+            locked = lock
+        }
         if (old != null) {
             if (old.quantity != null) NumberField("数量（${old.unitLabel}）", quantity, Modifier.fillMaxWidth()) { quantity = it }
             OutlinedTextField(detail, { detail = it }, Modifier.fillMaxWidth(), label = { Text("详情") }, maxLines = 4)
@@ -132,8 +140,10 @@ internal fun RecordEditor(day: String, old: DoneRecord?, vm: TodayViewModel, clo
         Button(onClick = {
             val base = old ?: DoneRecord(dateKey = day, title = title, recordMode = RecordMode.MILESTONE,
                 milestoneLevel = MilestoneLevel.EXPLORE,
-                completedAt = date.atTime(LocalTime.now()).atZone(ZoneId.systemDefault()).toInstant().toEpochMilli())
-            val row = base.copy(title = title.trim(), tag = tag.trim(), detailNote = detail.trim(),
+                completedAt = if (date == LogicalDay.today(cutoff)) System.currentTimeMillis()
+                    else date.atTime(12, 0).atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
+                        .coerceAtMost(System.currentTimeMillis()))
+            val row = base.copy(planItemId = planId, planMatchLocked = locked, title = title.trim(), tag = tag.trim(), detailNote = detail.trim(),
                 feynmanReflection = reflection.trim(), quantity = quantity.positive())
             vm.submit { if (old == null) vm.done.add(row) else check(vm.done.edit(row, manual)) }
             close()

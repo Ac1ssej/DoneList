@@ -5,6 +5,7 @@ import android.app.AlarmManager
 import android.app.NotificationManager
 import android.content.pm.ServiceInfo
 import com.donelist.app.DoneListApplication
+import com.donelist.app.widget.DayCutoffReceiver
 import com.donelist.app.data.local.prefs.ActiveFocus
 import com.donelist.app.data.local.prefs.UserPreferences
 import com.donelist.app.domain.model.FocusMode
@@ -44,18 +45,26 @@ class FocusServiceTest {
     @Test fun countdownArmsWakeupWithAndWithoutExactAccessAndCancelsOnPauseAndReset() = runBlocking {
         val alarms = shadowOf(app.getSystemService(AlarmManager::class.java))
         ShadowAlarmManager.setCanScheduleExactAlarms(false)
+        app.container.refreshWidget().join()
+        fun scheduledFor(receiver: Class<*>) = alarms.scheduledAlarms.filter {
+            shadowOf(requireNotNull(it.operation)).savedIntent.component?.className == receiver.name
+        }
+        fun assertOnlyDayCutoffRemains() {
+            assertTrue(scheduledFor(FocusAlarmReceiver::class.java).isEmpty())
+            assertEquals(AlarmManager.RTC, scheduledFor(DayCutoffReceiver::class.java).single().getType())
+        }
         val focus = app.container.focus
         focus.start(FocusMode.COUNTDOWN, 5, "")
-        val fallback = alarms.peekNextScheduledAlarm()!!
+        val fallback = scheduledFor(FocusAlarmReceiver::class.java).single()
         assertEquals(AlarmManager.ELAPSED_REALTIME_WAKEUP, fallback.getType())
         assertTrue(fallback.isAllowWhileIdle)
         assertNotEquals(0L, fallback.windowLengthMs)
         focus.pause()
-        assertNull(alarms.peekNextScheduledAlarm())
+        assertOnlyDayCutoffRemains()
         ShadowAlarmManager.setCanScheduleExactAlarms(true)
         focus.resume()
-        assertEquals(0L, alarms.peekNextScheduledAlarm()!!.windowLengthMs)
+        assertEquals(0L, scheduledFor(FocusAlarmReceiver::class.java).single().windowLengthMs)
         focus.reset()
-        assertNull(alarms.peekNextScheduledAlarm())
+        assertOnlyDayCutoffRemains()
     }
 }

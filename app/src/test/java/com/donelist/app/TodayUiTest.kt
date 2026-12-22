@@ -54,6 +54,7 @@ class TodayUiTest {
         manualReflectionFlowsToTodayTagsAndJournal()
         blueprintPasteConflictsAndDiagnosticsAreVisible()
         blueprintDocumentsTimerManualBindingAndClipboard()
+        MilestoneUiScenarios(compose).runAll()
     }
 
     private fun quickEntryEditDeleteBreakdownAndLockedSummary() = with(compose) {
@@ -331,7 +332,7 @@ class TodayUiTest {
         for (tab in listOf("蓝图","专注","回顾","成长")) onNodeWithText(tab).assertExists()
         onNodeWithText("蓝图").performClick()
         waitFor("导入伴生 JSON（支持多选）")
-        select("复制外部 AI 伴生提示词")
+        select("复制 AI 伴生提示词")
         assertTrue("planSchemaVersion" in copied())
         select("导入伴生 JSON（支持多选）")
         waitFor("选择 JSON 文件（可多选）")
@@ -362,7 +363,10 @@ class TodayUiTest {
         waitFor("A-1 · 补码A")
         assertEquals(2,runBlocking { db.plans().all().size })
         assertTrue(runBlocking { db.focusSessions().all().none { it.planItemId != null } })
-        select("战报")
+        select("战果")
+        waitFor("保存画卷图片")
+        clickInDialog("复制文字战报")
+        dismiss()
         assertTrue("补码A" in copied() && "补码B" in copied())
         select("A-1 · 补码A")
         clickInDialog("复制速记行")
@@ -384,7 +388,9 @@ class TodayUiTest {
         waitFor("挂靠计划项 · 自动匹配")
         onNode(hasScrollToIndexAction()).performScrollToNode(hasText("A-1 · 补码A"))
         select("A-1 · 补码A")
+        onNodeWithTag("choice-${row.planItemId}").performSemanticsAction(SemanticsActions.OnClick)
         clickInDialog("B-1 · 补码B")
+        clickInDialog("确认挂靠")
         waitUntil(10000) { waitForIdle(); runBlocking { db.focusSessions().find(row.id)!!.planItemId != row.planItemId } }
         waitFor("B-1 · 补码B")
         select("B-1 · 补码B")

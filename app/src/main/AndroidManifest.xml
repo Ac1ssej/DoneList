@@ -18,6 +18,7 @@
                 android:value="focus_countdown_timer" />
         </service>
         <receiver android:name=".service.FocusAlarmReceiver" android:exported="false" />
+        <receiver android:name=".widget.DayCutoffReceiver" android:exported="false" />
         <receiver android:name=".widget.DoneListWidgetReceiver" android:exported="true">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />

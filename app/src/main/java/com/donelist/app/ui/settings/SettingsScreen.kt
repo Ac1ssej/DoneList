@@ -49,6 +49,12 @@ private fun Appearance(prefs: UserPreferences, vm: TodayViewModel) {
     Panel {
         Text("外观与专注", style = type.titleMedium)
         PalettePicker(prefs, vm)
+        Text("日切时间（熬夜模式）", style = type.titleSmall)
+        Choices(listOf("00:00（标准）", "01:00", "02:00", "03:00", "04:00"), prefs.dayCutoffHour) { hour ->
+            vm.updatePreferences { it.copy(dayCutoffHour = hour) }
+        }
+        Text("午夜到日切前的记录算在前一天，专注以结束时间为准。修改后不影响历史记录。",
+            style = type.bodySmall, color = palette.onSurfaceVariant)
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("倒计时结束后提示休息", Modifier.weight(1f))
             Switch(prefs.countdownBreakReminder, { enabled -> vm.updatePreferences { it.copy(countdownBreakReminder = enabled) } })
