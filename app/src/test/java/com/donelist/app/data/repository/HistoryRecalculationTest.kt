@@ -4,6 +4,7 @@ import android.app.Application
 import com.donelist.app.data.backup.*
 import com.donelist.app.data.local.entity.*
 import com.donelist.app.data.local.prefs.ActiveFocus
+import com.donelist.app.data.local.prefs.UserPreferences
 import com.donelist.app.di.AppContainer
 import com.donelist.app.domain.engine.ActionScoreEngine
 import com.donelist.app.domain.model.*
@@ -32,6 +33,7 @@ class HistoryRecalculationTest {
 
     @Before fun setup() {
         app = AppContainer(context)
+        runBlocking { app.preferences.update { UserPreferences() } }
     }
 
     @After fun close() = runBlocking { app.close() }
@@ -124,5 +126,95 @@ class HistoryRecalculationTest {
             assertEquals(ExtractionStatus.PENDING, db.focusSessions().find(session.id)!!.extractionStatus)
             app.focus.cancelPending()
         }
+    }
+
+    @Test fun lockedSummaryTimestampSurvivesLinkMutationsTrackDeleteAndAsyncSuggestionAcrossBidirectionalMerge() = runBlocking {
+        app.preferences.update { it.copy(aiMode = AiMode.OFFLINE_ONLY) }
+        val planA = WeeklyPlan(sourceKey = "math", sourceLabel = "数学", weekStart = day, weekEnd = day, createdAt = 1, updatedAt = 1)
+        val planB = WeeklyPlan(sourceKey = "cs", sourceLabel = "计科", weekStart = day, weekEnd = day, createdAt = 2, updatedAt = 2)
+        val easy = PlanItem(planId = planA.id, code = "A1", title = "基础题", tag = "数学",
+            estimatedMinutes = 60, difficultyAnchor = 0.8, createdAt = 1, updatedAt = 1)
+        val hard = PlanItem(planId = planA.id, code = "A2", title = "压轴题", tag = "数学",
+            estimatedMinutes = 60, difficultyAnchor = 2.0, createdAt = 1, updatedAt = 1)
+        val extra = PlanItem(planId = planB.id, code = "B1", title = "系统实验", tag = "计科",
+            estimatedMinutes = 60, difficultyAnchor = 1.8, createdAt = 2, updatedAt = 2)
+        val session = FocusSession(dateKey = day, mode = FocusMode.STOPWATCH, tag = "数学",
+            plannedSeconds = 0, actualSeconds = 3600, startedAt = 1, endedAt = 3600001, updatedAt = 100,
+            planItemId = easy.id, planMatchLocked = true)
+        db.plans().save(listOf(planA, planB))
+        db.plans().saveItems(listOf(easy, hard, extra))
+        db.focusSessions().save(listOf(session))
+        db.plans().saveLinks(listOf(FocusPlanLink(session.id, easy.id, 3600, sortOrder = 0)))
+        val initialStats = ActionScoreEngine.calculate(emptyList(), listOf(session), mapOf(session.id to easy.difficultyAnchor))
+        val lockedAt = 1_000L
+        db.dailySummaries().save(listOf(DailySummary(day, scoreRulesVersion = 3, actionScore = initialStats.actionScore,
+            taskRawTotal = initialStats.taskRawTotal, focusTotalSeconds = initialStats.focusTotalSeconds,
+            focusEfficiency = initialStats.focusEfficiency, focusBaseScore = initialStats.focusBaseScore, doneCount = 0,
+            summaryText = "旧手写正文", summarySource = SummarySource.USER_EDITED, isUserLocked = true, updatedAt = lockedAt)))
+
+        val deviceBBase = BackupValidator.parse(app.backup.exportJson())
+        val deviceBBackup = backupJson.encodeToString(deviceBBase.copy(data = deviceBBase.data.copy(
+            dailySummaries = listOf(deviceBBase.data.dailySummaries.single().copy(
+                summaryText = "设备 B 新手写正文", updatedAt = lockedAt + 1_000L))
+        )))
+
+        // 1. Rebind to easy + hard -> score changes, locked text & updatedAt stay unchanged.
+        assertTrue(app.focus.bindPlanItems(session.id, listOf(easy.id, hard.id)))
+        val afterBind = requireNotNull(db.dailySummaries().find(day))
+        assertTrue(afterBind.focusBaseScore > initialStats.focusBaseScore)
+        assertEquals("旧手写正文", afterBind.summaryText)
+        assertEquals(lockedAt, afterBind.updatedAt)
+
+        // 2. Manual allocation favoring hard -> score changes again, updatedAt stays lockedAt.
+        val revAfterBind = requireNotNull(db.focusSessions().find(session.id)).revision
+        assertTrue(app.focus.updateAllocations(session.id, revAfterBind, mapOf(easy.id to 600, hard.id to 3000)))
+        val afterAlloc = requireNotNull(db.dailySummaries().find(day))
+        assertTrue(afterAlloc.focusBaseScore > afterBind.focusBaseScore)
+        assertEquals("旧手写正文", afterAlloc.summaryText)
+        assertEquals(lockedAt, afterAlloc.updatedAt)
+
+        // 3. Delete single linked item -> score recalculates, updatedAt stays lockedAt.
+        app.plans.deleteItem(hard.id)
+        val afterItemDelete = requireNotNull(db.dailySummaries().find(day))
+        assertTrue(afterItemDelete.focusBaseScore < afterAlloc.focusBaseScore)
+        assertEquals("旧手写正文", afterItemDelete.summaryText)
+        assertEquals(lockedAt, afterItemDelete.updatedAt)
+
+        // 4. Rebind to planB item and delete whole track -> score recalculates, updatedAt stays lockedAt.
+        assertTrue(app.focus.bindPlanItems(session.id, listOf(extra.id)))
+        val afterRebindB = requireNotNull(db.dailySummaries().find(day))
+        assertTrue(afterRebindB.focusBaseScore > afterItemDelete.focusBaseScore)
+        app.plans.deletePlan(planB.id)
+        val afterTrackDelete = requireNotNull(db.dailySummaries().find(day))
+        assertTrue(afterTrackDelete.focusBaseScore < afterRebindB.focusBaseScore)
+        assertEquals("旧手写正文", afterTrackDelete.summaryText)
+        assertEquals(lockedAt, afterTrackDelete.updatedAt)
+
+        // 5. Async AI summary suggestion publishes onto locked summary -> suggestion updates, updatedAt stays lockedAt.
+        app.done.refresh(day).join()
+        val afterSuggestion = requireNotNull(db.dailySummaries().find(day))
+        assertFalse(afterSuggestion.pendingAiSuggestion.isNullOrBlank())
+        assertEquals("旧手写正文", afterSuggestion.summaryText)
+        assertEquals(lockedAt, afterSuggestion.updatedAt)
+
+        // 6. Export Device A after mutations, then verify bidirectional MERGE_BY_UUID & idempotency.
+        val deviceABackup = app.backup.exportJson()
+
+        // B -> A: Device B's newer handwriting wins over Device A's mutated-day old handwriting.
+        app.backup.importJson(deviceBBackup, ImportMode.MERGE_BY_UUID)
+        val mergedBIntoA = requireNotNull(db.dailySummaries().find(day))
+        assertEquals("设备 B 新手写正文", mergedBIntoA.summaryText)
+        assertEquals(lockedAt + 1_000L, mergedBIntoA.updatedAt)
+        app.backup.importJson(deviceBBackup, ImportMode.MERGE_BY_UUID)
+        assertEquals(mergedBIntoA, db.dailySummaries().find(day))
+
+        // A -> B: Device B restores its own state, then merges Device A -> Device B's newer handwriting still wins.
+        app.backup.importJson(deviceBBackup, ImportMode.REPLACE_ALL)
+        app.backup.importJson(deviceABackup, ImportMode.MERGE_BY_UUID)
+        val mergedAIntoB = requireNotNull(db.dailySummaries().find(day))
+        assertEquals("设备 B 新手写正文", mergedAIntoB.summaryText)
+        assertEquals(lockedAt + 1_000L, mergedAIntoB.updatedAt)
+        app.backup.importJson(deviceABackup, ImportMode.MERGE_BY_UUID)
+        assertEquals(mergedAIntoB, db.dailySummaries().find(day))
     }
 }

@@ -177,7 +177,9 @@ interface DailySummaryDao {
             summary_text = CASE WHEN is_user_locked THEN summary_text ELSE :text END,
             summary_source = CASE WHEN is_user_locked THEN summary_source ELSE :source END,
             pending_ai_suggestion = CASE WHEN is_user_locked THEN NULLIF(:text, '') ELSE NULL END,
-            last_record_fingerprint = :fingerprint, updated_at = :now WHERE date_key = :day
+            last_record_fingerprint = :fingerprint,
+            updated_at = CASE WHEN is_user_locked THEN updated_at ELSE :now END
+        WHERE date_key = :day
     """)
     suspend fun publish(day: String, text: String, source: SummarySource, fingerprint: String, now: Long)
 
@@ -209,7 +211,8 @@ interface DailySummaryDao {
         UPDATE daily_summaries SET score_rules_version = :version, action_score = :score,
             task_raw_total = :taskTotal, focus_total_seconds = :seconds,
             focus_efficiency = :efficiency, focus_base_score = :base,
-            done_count = :count, updated_at = :updatedAt
+            done_count = :count,
+            updated_at = CASE WHEN is_user_locked THEN updated_at ELSE :updatedAt END
         WHERE date_key = :dateKey
     """)
     suspend fun updateStats(
