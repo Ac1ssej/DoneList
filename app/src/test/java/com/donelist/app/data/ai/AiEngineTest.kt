@@ -393,4 +393,38 @@ class AiEngineTest {
         val none = OfflineAiEngine.analyzeFocusReflection(reflection.copy(reflection = "明天推导公式并证明定理"))
         assertTrue(none.extractedTasks.isEmpty())
     }
+
+    @Test fun perItemWeightsAndStepsRequireBoundIdsAndCompletePositiveNumbers() = runBlocking {
+        val a = PlanItemPrompt("a", "CS-1", "", "", "补码", "", 1.0, "", listOf("补码"), "")
+        val b = a.copy(id = "b", code = "LA-1", title = "矩阵", substeps = listOf("矩阵"))
+        val input = reflection.copy(boundPlanItem = a, boundPlanItems = listOf(a, b), planMatchLocked = true)
+        suspend fun run(weights: String): FocusAnalysisResult {
+            val json = """{"intensity":1,"intensityReason":"正常","extractedTasks":[
+                {"title":"线代","detailNote":"","difficulty":1,"milestoneLevel":"EXPLORE","reason":"计算","planItemId":"b"}],
+                "matchedSubstepsByItem":{"a":["补码","矩阵"],"b":["矩阵"],"x":["错误"]},"itemAllocations":$weights}"""
+            return client { 200 to wrapped(json) }.analyzeFocusReflection(input)
+        }
+        val valid = run("""{"a":1,"b":3}""")
+        assertEquals(mapOf("a" to 1.0, "b" to 3.0), valid.itemAllocations)
+        assertEquals(mapOf("a" to listOf("补码"), "b" to listOf("矩阵")), valid.matchedSubstepsByItem)
+        assertEquals("b", valid.extractedTasks.single().planItemId)
+        for (bad in listOf("{}", """{"x":1}""", """{"a":1}""", """{"a":1,"b":0}""", """{"a":1,"b":-2}""",
+            """{"a":1,"b":"3"}""", """{"a":1,"b":1e999}""")) {
+            assertTrue(bad, run(bad).itemAllocations.isEmpty())
+        }
+    }
+
+    @Test fun explicitDurationsSplitOnlyTheUnassignedTimeAndRejectOverBudgetClaims() = runBlocking {
+        val a = PlanItemPrompt("a", "CS-1", "", "", "补码", "", 1.0, "", listOf("补码"), "")
+        val b = a.copy(id = "b", code = "LA-1", title = "矩阵", estimatedMinutes = 30, focusedSeconds = 600)
+        val c = a.copy(id = "c", code = "MA-1", title = "积分", estimatedMinutes = 40)
+        suspend fun weights(text: String) = OfflineAiEngine.analyzeFocusReflection(reflection.copy(actualSeconds = 3600,
+            reflection = text, boundPlanItems = listOf(a, b, c), planMatchLocked = true)).itemAllocations
+        for (time in listOf("半小时", "0.5 小时", "30 min", "30分钟", "30m")) {
+            assertEquals(mapOf("a" to 1800.0, "b" to 600.0, "c" to 1200.0), weights("推导补码 $time，复习矩阵"))
+        }
+        assertTrue(weights("推导补码 60 分钟").isEmpty())
+        assertTrue(weights("推导补码 31 分钟，复习矩阵半小时").isEmpty())
+        assertTrue(weights("明天推导补码 30 分钟").isEmpty())
+    }
 }

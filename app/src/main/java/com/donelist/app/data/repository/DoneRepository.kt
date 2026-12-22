@@ -22,7 +22,8 @@ class DoneRepository(
     private val summaries: RealtimeSummaryCoordinator,
     scope: CoroutineScope,
     private val importMutex: Mutex,
-    private val onDataChanged: () -> Unit = {}
+    private val onDataChanged: () -> Unit = {},
+    private val cutoffHour: suspend () -> Int = { 0 }
 ) {
     private val evaluations = CoroutineScope(scope.coroutineContext + SupervisorJob(scope.coroutineContext.job))
     private val pending = ConcurrentHashMap<String, Job>()
@@ -61,7 +62,7 @@ class DoneRepository(
     suspend fun unlockLandmark(nodeId: String): Boolean = importMutex.withLock {
         val saved = db.withTransaction {
             val unlocked = db.landmarks().all()
-            val history = growthSnapshot(LocalDate.now(), unlocked)
+            val history = growthSnapshot(LogicalDay.today(cutoffHour()), unlocked)
             val node = history.map.stations.find { it.nodeId == nodeId && it.canUnlock }
                 ?: return@withTransaction false
             val now = System.currentTimeMillis()
@@ -146,7 +147,13 @@ class DoneRepository(
             } else require(old == null)
             val habit = record.habitId?.let { requireNotNull(db.habits().find(it)) }
             val linked = old?.sourceFocusId != null
-            val input = db.plans().inputFor(record.copy(sourceFocusId = old?.sourceFocusId))
+            val explicit = record.planMatchLocked || (record.planItemId != null && record.planItemId != old?.planItemId)
+            val locked = !linked && (explicit || old?.planMatchLocked == true)
+            val target = if (!linked && explicit) record.planItemId else old?.planItemId
+            if (locked && target != null && target != old?.planItemId)
+                require(db.plans().item(target)?.isArchived == false) { "计划项已删除或归档" }
+            val input = db.plans().inputFor(record.copy(sourceFocusId = old?.sourceFocusId,
+                planMatchLocked = locked, planItemId = target))
             val offline = OfflineAiEngine.evaluateTask(input)
             val initial = when {
                 manual != null -> TaskEvaluation(manual, null, "手动调整", DifficultySource.USER_MANUAL)
@@ -158,7 +165,8 @@ class DoneRepository(
             }
             val row = record.copy(
                 sourceFocusId = old?.sourceFocusId,
-                planItemId = if (linked) old?.planItemId else offline.matchedPlanItemId,
+                planMatchLocked = if (linked) old!!.planMatchLocked else locked,
+                planItemId = if (linked || locked) target else offline.matchedPlanItemId,
                 matchedSubstepsJson = if (linked) old!!.matchedSubstepsJson else Json.encodeToString(offline.matchedSubsteps),
                 isAiExtracted = old?.isAiExtracted ?: false,
                 userEdited = editing,
@@ -212,13 +220,13 @@ class DoneRepository(
             importMutex.withLock {
                 val changed = db.withTransaction {
                     val old = db.doneRecords().find(row.id) ?: return@withTransaction false
-                    if (old.revision != row.revision || old.difficultyLocked || old.planItemId != row.planItemId ||
-                        db.plans().inputFor(old) != input) return@withTransaction false
+                    if (old.revision != row.revision || old.dateKey != row.dateKey || old.difficultyLocked ||
+                        old.planItemId != row.planItemId || db.plans().inputFor(old) != input) return@withTransaction false
                     val independent = old.sourceFocusId == null
                     val level = result.milestone.takeIf { old.recordMode == RecordMode.MILESTONE }
                     val updated = old.copy(difficultyScore = result.difficulty, milestoneLevel = level ?: old.milestoneLevel,
                         difficultySource = result.source, difficultyReason = result.reason.limitChars(40),
-                        planItemId = if (independent) result.matchedPlanItemId else old.planItemId,
+                        planItemId = if (independent && !old.planMatchLocked) result.matchedPlanItemId else old.planItemId,
                         matchedSubstepsJson = if (independent) Json.encodeToString(result.matchedSubsteps) else old.matchedSubstepsJson,
                         updatedAt = maxOf(old.updatedAt + 1, System.currentTimeMillis()))
                     db.doneRecords().save(listOf(updated.copy(taskRawScore = ActionScoreEngine.taskScore(updated))))

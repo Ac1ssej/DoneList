@@ -5,7 +5,7 @@ import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.*
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.geometry.Offset
-import com.donelist.app.data.ai.localTime
+import com.donelist.app.domain.engine.LogicalDay
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
@@ -38,6 +38,8 @@ internal val MilestoneLevel.label get() = when (this) {
 
 @Composable
 fun TodayScreen(day: String, vm: TodayViewModel, adding: Boolean, closeAdd: () -> Unit) {
+    val catalog by vm.catalog.collectAsState()
+    val labels = remember(catalog) { catalog?.second.orEmpty().associate { it.id to it.label } }
     val habits by vm.habits.collectAsState()
     val records by remember(day) { vm.done.records(day) }.collectAsState(emptyList())
     val snapshot by remember(day) { vm.done.summary(day) }.collectAsState(null)
@@ -58,7 +60,7 @@ fun TodayScreen(day: String, vm: TodayViewModel, adding: Boolean, closeAdd: () -
             Text("点右下角的 ＋，记下今天做成的第一件事。", color = palette.onSurfaceVariant, style = type.bodyMedium)
         }
         items(records, key = { it.id }) { row ->
-            RecordCard(row, habits.find { it.id == row.habitId }, sessions[row.sourceFocusId]) { selected = row }
+            RecordCard(row, habits.find { it.id == row.habitId }, sessions[row.sourceFocusId], labels[row.planItemId]) { selected = row }
         }
     }
     if (adding || selected != null) RecordEditor(day, selected, vm) { selected = null; closeAdd() }
@@ -184,17 +186,18 @@ private fun SummaryCard(summary: DailySummary, busy: Boolean, vm: TodayViewModel
 }
 
 @Composable
-internal fun RecordCard(record: DoneRecord, habit: Habit?, session: FocusSession?, click: () -> Unit) = with(record) {
+internal fun RecordCard(record: DoneRecord, habit: Habit?, session: FocusSession?, planLabel: String? = null, click: () -> Unit) = with(record) {
     Panel(click) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(title, Modifier.weight(1f), style = type.titleMedium, fontWeight = FontWeight.SemiBold)
             Text("+${taskRawScore.fixed()}", color = palette.primary, style = type.titleMedium)
         }
         val amount = milestoneLevel?.label ?: "${quantity?.display().orEmpty()}$unitLabel"
-        val time = localTime(completedAt)
+        if (planLabel != null) BadgeText(planLabel)
+        val time = LogicalDay.formatInstantTime(dateKey, completedAt)
         val label = tag.ifBlank { habit?.name.orEmpty() }
         if (session != null) {
-            val range = "${localTime(session.startedAt)}–${localTime(session.endedAt)}"
+            val range = LogicalDay.formatTimeRange(dateKey, session.startedAt, session.endedAt)
             BadgeText(listOf(range, label.ifBlank { session.tag }, if (userEdited) "已编辑" else "AI 提取")
                 .filter { it.isNotBlank() }.joinToString(" · "))
         } else if (label.isNotBlank()) BadgeText(label)

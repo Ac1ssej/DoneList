@@ -17,7 +17,7 @@ import androidx.glance.text.*
 import androidx.glance.unit.ColorProvider
 import com.donelist.app.DoneListApplication
 import com.donelist.app.MainActivity
-import java.time.LocalDate
+import com.donelist.app.domain.engine.LogicalDay
 
 class DoneListWidgetReceiver : GlanceAppWidgetReceiver() {
     override val glanceAppWidget = DoneListWidget()
@@ -27,10 +27,11 @@ class DoneListWidget : GlanceAppWidget() {
     override suspend fun provideGlance(context: Context, id: GlanceId) {
         val container = (context.applicationContext as DoneListApplication).container
         val dao = container.database.dailySummaries()
-        val day = LocalDate.now().toString()
-        container.widgetDay.value = day
-        val snapshot = dao.find(day)
         val initial = container.preferences.current()
+        val day = LogicalDay.today(initial.dayCutoffHour).toString()
+        container.widgetDay.value = day
+        DayCutoffReceiver.schedule(context, initial.dayCutoffHour)
+        val snapshot = dao.find(day)
         provideContent {
             val prefs by container.preferences.data.collectAsState(initial)
             val night = context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES

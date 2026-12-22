@@ -11,8 +11,8 @@ import com.donelist.app.data.local.entity.*
 @Database(
     entities = [Habit::class, DoneRecord::class, FocusSession::class,
         DailySummary::class, StreakShieldLog::class, UnlockedLandmark::class, HiddenTag::class,
-        WeeklyPlan::class, PlanItem::class],
-    version = 3,
+        WeeklyPlan::class, PlanItem::class, FocusPlanLink::class],
+    version = 4,
     exportSchema = true
 )
 abstract class DoneListDatabase : RoomDatabase() {
@@ -101,5 +101,27 @@ val MIGRATION_2_3 = object : Migration(2, 3) {
         execSQL("ALTER TABLE done_records ADD COLUMN plan_item_id TEXT DEFAULT NULL")
         execSQL("ALTER TABLE done_records ADD COLUMN matched_substeps_json TEXT NOT NULL DEFAULT '[]'")
         execSQL("CREATE INDEX IF NOT EXISTS idx_done_plan_item ON done_records(plan_item_id)")
+    }
+}
+
+val MIGRATION_3_4 = object : Migration(3, 4) {
+    override fun migrate(db: SupportSQLiteDatabase) = with(db) {
+        execSQL("""CREATE TABLE IF NOT EXISTS focus_plan_links (
+                session_id TEXT NOT NULL,
+                plan_item_id TEXT NOT NULL,
+                allocated_seconds INTEGER NOT NULL,
+                matched_substeps_json TEXT NOT NULL DEFAULT '[]',
+                allocation_source TEXT NOT NULL DEFAULT 'WEIGHTED',
+                sort_order INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (session_id, plan_item_id)
+            )""")
+        execSQL("""CREATE INDEX IF NOT EXISTS idx_focus_plan_links_item ON focus_plan_links(plan_item_id)""")
+        execSQL("""ALTER TABLE done_records ADD COLUMN plan_match_locked INTEGER NOT NULL DEFAULT 0""")
+        execSQL("""INSERT OR IGNORE INTO focus_plan_links (
+                session_id, plan_item_id, allocated_seconds, matched_substeps_json, allocation_source, sort_order
+            )
+            SELECT id, plan_item_id, actual_seconds, matched_substeps_json, 'WEIGHTED', 0
+            FROM focus_sessions
+            WHERE plan_item_id IS NOT NULL""")
     }
 }

@@ -1,6 +1,7 @@
 package com.donelist.app.data.ai
 
 import com.donelist.app.domain.model.*
+import com.donelist.app.domain.engine.AllocationEngine
 import kotlin.math.roundToInt
 
 object OfflineAiEngine : AiEngine {
@@ -105,6 +106,31 @@ object OfflineAiEngine : AiEngine {
         return results.filter { it.isNotBlank() }.take(3)
     }
 
+    private val duration = Regex("""半小时|(\d+(?:\.\d+)?)\s*(小时|分钟|min|m)(?![a-z])""", RegexOption.IGNORE_CASE)
+
+    private fun timedWeights(input: FocusReflectionInput): Map<String, Double> {
+        val plans = input.bindings
+        if (plans.size < 2) return emptyMap()
+        val known = mutableMapOf<String, Double>()
+        for (clause in input.reflection.split(Regex("[，,。；！？;!?\\n]|然后|接着|并且"))) {
+            if (negativeClause.containsMatchIn(clause)) continue
+            val plan = match(plans, clause, "") ?: continue
+            val seconds = duration.findAll(clause).sumOf {
+                if (it.value == "半小时") 1800.0 else it.groupValues[1].toDouble() *
+                    (if (it.groupValues[2] == "小时") 3600 else 60)
+            }
+            if (seconds > 0) known[plan.id] = (known[plan.id] ?: 0.0) + seconds
+        }
+        val total = known.values.sum()
+        if (total <= 0 || total >= input.actualSeconds) return emptyMap()
+        val rest = plans.filterNot { it.id in known }
+        if (rest.isEmpty()) return known
+        val shares = AllocationEngine.weightedByRemaining(input.actualSeconds - total.roundToInt(),
+            rest.map { it.estimatedMinutes }, rest.map { it.focusedSeconds })
+        rest.forEachIndexed { i, plan -> known[plan.id] = shares[i].toDouble() }
+        return known
+    }
+
     override suspend fun analyzeFocusReflection(input: FocusReflectionInput): FocusAnalysisResult {
         val text = input.reflection.trim()
         val balance = positive.count { it in text } - negative.count { it in text }
@@ -116,10 +142,14 @@ object OfflineAiEngine : AiEngine {
             else -> "按心得细节和实际投入估算"
         }
         val phrases = achievements(text)
-        val plan = input.boundPlanItem ?: if (input.planMatchLocked) null else
+        val bound = input.bindings
+        val primary = bound.firstOrNull() ?: if (input.planMatchLocked) null else
             match(input.candidatePlanItems, phrases.joinToString(" "), input.tag)
-        val matched = plan?.evidence(phrases).orEmpty()
-        val tasks = phrases.map { phrase ->
+        val assigned = phrases.map { phrase -> (match(bound, phrase, "") ?: primary) to phrase }
+        val steps = assigned.groupBy({ it.first }, { it.second }).mapNotNull { (plan, rows) ->
+            plan?.let { it.id to it.evidence(rows) }
+        }.toMap()
+        val tasks = assigned.map { (plan, phrase) ->
             val title = phrase.limitChars(30)
             val detail = if (phrase == title) "" else phrase
             val level = when {
@@ -128,9 +158,10 @@ object OfflineAiEngine : AiEngine {
                 else -> MilestoneLevel.EXPLORE
             }
             val rating = evaluateTask(TaskInput(phrase, "", "", RecordMode.MILESTONE, null, "", level, boundPlanItem = plan))
-            ExtractedTaskItem(title, detail, rating.difficulty, level, rating.reason)
+            ExtractedTaskItem(title, detail, rating.difficulty, level, rating.reason, plan?.id)
         }
-        return FocusAnalysisResult(intensity, reason.limitChars(40), tasks, plan?.id, matched).sanitize(input)
+        return FocusAnalysisResult(intensity, reason.limitChars(40), tasks, primary?.id,
+            itemAllocations = timedWeights(input), matchedSubstepsByItem = steps).sanitize(input)
     }
 
     override suspend fun generateDailySummary(context: SummaryContext): SummaryGeneration = with(context) {

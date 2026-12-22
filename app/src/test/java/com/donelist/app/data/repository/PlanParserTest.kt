@@ -4,6 +4,16 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class PlanParserTest {
+    @Test fun statusWinsOverLegacyFieldAndDefaultsToPending() {
+        val raw = requireNotNull(javaClass.getResource("/finals.donelist.json")).readText()
+        fun status(fields: String) = PlanJsonParser.parse(raw.replace(""""externalStatus": "PENDING",""", fields))
+            .items.single().externalStatus.name
+        assertEquals("PENDING", status(""))
+        assertEquals("DONE", status(""""status":"DONE","""))
+        assertEquals("DONE", status(""""externalStatus":"PENDING","status":"DONE","""))
+        assertTrue(runCatching { status(""""status":true,""") }.isFailure)
+    }
+
     @Test fun parsesWrappedExamplesAndRejectsInvalidRootsAndTypes() {
         val raw = requireNotNull(javaClass.getResource("/finals.donelist.json")).readText()
         val doc = PlanJsonParser.parse("\uFEFF说明\n```json\n$raw\n```\n以上")

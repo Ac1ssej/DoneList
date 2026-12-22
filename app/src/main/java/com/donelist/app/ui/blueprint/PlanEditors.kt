@@ -21,7 +21,7 @@ import kotlinx.serialization.json.Json
 import kotlin.math.roundToInt
 
 internal val energyNames = listOf("高脑力", "中等", "低耗能")
-internal val PlanItem.statusText get() = if (externalStatus == PlanItemStatus.DONE) "外部已完成" else "外部未勾选"
+internal val PlanItem.statusText get() = if (externalStatus == PlanItemStatus.DONE) "已完成" else "未完成"
 
 @Composable
 private fun Field(label: String, text: String, lines: Int = 1, change: (String) -> Unit) {
@@ -68,7 +68,7 @@ internal fun TrackEditor(plan: WeeklyPlan, vm: TodayViewModel, close: () -> Unit
 @Composable
 internal fun ItemEditor(item: PlanItem, tracks: List<WeeklyPlan>, vm: TodayViewModel,
                         newTrack: () -> Unit, close: () -> Unit) {
-    var row by remember { mutableStateOf(item) }
+    var row by remember { mutableStateOf(item.copy(code = item.displayCode)) }
     var minutes by remember { mutableStateOf(item.estimatedMinutes.toString()) }
     var advanced by remember { mutableStateOf(false) }
     val steps = remember { mutableStateListOf<String>().apply { addAll(item.substeps) } }
@@ -79,13 +79,19 @@ internal fun ItemEditor(item: PlanItem, tracks: List<WeeklyPlan>, vm: TodayViewM
                 row = row.copy(planId = tracks[it].id)
             }
             TextButton(newTrack) { Text("＋ 新建轨道") }
-        } else Text(tracks.find { it.id == row.planId }?.sourceLabel.orEmpty() + " · " + row.code)
+        } else {
+            val track = tracks.find { it.id == row.planId }?.sourceLabel.orEmpty()
+            Text(if (item.isAutoCode) track else "$track · ${item.displayCode}")
+        }
         OutlinedTextField(row.title, { row = row.copy(title = it) }, Modifier.fillMaxWidth().testTag("planTitle"),
             singleLine = true, label = { Text("任务标题") })
         TagField(row.tag, vm, required = true) { row = row.copy(tag = it) }
         Field("预计分钟", minutes) { minutes = it }
         TextButton({ advanced = !advanced }) { Text(if (advanced) "收起校准" else "进阶校准") }
         if (advanced) {
+            Field("短编号（选填，如 LA-4）", row.code) { row = row.copy(code = it) }
+            if (!new && tracks.any { it.id == row.planId && !it.isManual })
+                Text("改号会影响旧文件匹配，重新导入前请同步更新原文件。", style = type.bodySmall)
             Field("分组", row.groupName) { row = row.copy(groupName = it) }
             Choices(listOf("必做","普通","选做"), row.priority.ordinal) { row = row.copy(priority = PlanPriority.entries[it]) }
             Choices(energyNames, row.energyLevel.ordinal) { row = row.copy(energyLevel = EnergyLevel.entries[it]) }
@@ -104,10 +110,10 @@ internal fun ItemEditor(item: PlanItem, tracks: List<WeeklyPlan>, vm: TodayViewM
             if (steps.size < 10) TextButton({ steps.add("") }) { Text("＋ 添加子步骤") }
             Field("验收标准", row.doneCriteria, 4) { row = row.copy(doneCriteria = it) }
             Field("建议时段", row.suggestedWindow) { row = row.copy(suggestedWindow = it) }
-            Choices(listOf("外部未勾选","外部已完成"), row.externalStatus.ordinal) {
+            Choices(listOf("未完成","已完成"), row.externalStatus.ordinal) {
                 row = row.copy(externalStatus = PlanItemStatus.entries[it])
             }
-            Field("外部备注", row.externalNote, 4) { row = row.copy(externalNote = it) }
+            Field("备注", row.externalNote, 4) { row = row.copy(externalNote = it) }
         }
         Save("保存任务", row.title.isNotBlank() && row.tag.isNotBlank() && tracks.any { it.id == row.planId }) {
             vm.plans.saveItem(row.copy(estimatedMinutes = requireNotNull(minutes.toIntOrNull()) { "时长须为整数" },

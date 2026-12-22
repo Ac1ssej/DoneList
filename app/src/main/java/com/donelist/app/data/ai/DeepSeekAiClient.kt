@@ -42,8 +42,11 @@ class DeepSeekAiClient(
         "心得", """分析投入强度，按顺序去重提取最多三项实际推进或完成的动作。一个动作的并列对象合为一项。
             逗号、顿号、连接词和“完成了”本身不构成分割依据。独立动作各有对象才拆，保留题号、条件和必要细节。
             不提取否定、计划、感受或卡点，不凑成果，无成果返回空数组。强度 0.65–1.35，标题最多30字，依据最多40字。
-            $calibration 只返回 JSON。
-            {"intensity":1.1,"intensityReason":"投入依据","extractedTasks":[{"title":"成果标题","detailNote":"细节","difficulty":1.2,"milestoneLevel":"KEY_NODE","reason":"难度依据"}],"matchedPlanItemId":null,"matchedSubsteps":[]}""",
+            $calibration
+            若有 boundPlanItems，每项成果的 planItemId 只能取其中一个 id。按各项实际时长或主次为全部绑定 id
+            填写 itemAllocations 正数权重，matchedSubstepsByItem 按 id 分别列出对应任务的子步骤原文。
+            未绑定时仅使用 matchedPlanItemId 和 matchedSubsteps。只返回 JSON。
+            {"intensity":1.1,"intensityReason":"投入依据","extractedTasks":[{"title":"成果标题","detailNote":"细节","difficulty":1.2,"milestoneLevel":"KEY_NODE","reason":"难度依据","planItemId":null}],"matchedPlanItemId":null,"matchedSubsteps":[],"itemAllocations":{},"matchedSubstepsByItem":{}}""",
         Json.encodeToString(input), 1536, true
     ) { parseAnalysis(it).sanitize(input) }
 
@@ -199,10 +202,17 @@ class DeepSeekAiClient(
             val title = requireNotNull(row.text("title")?.takeIf(String::isNotBlank))
             ExtractedTaskItem(title.limitChars(30), requireNotNull(row.text("detailNote")),
                 row.number("difficulty").coerceIn(0.6,2.0), MilestoneLevel.valueOf(requireNotNull(row.text("milestoneLevel"))),
-                row.reason("reason"))
+                row.reason("reason"), row.text("planItemId"))
         }.distinctBy { it.title.lowercase() }.take(3)
+        val weights = obj["itemAllocations"] as? JsonObject
+        val allocations = weights?.mapValues { (id, _) ->
+            runCatching { weights.number(id) }.getOrDefault(Double.NaN)
+        }.orEmpty()
+        val steps = (obj["matchedSubstepsByItem"] as? JsonObject)?.mapValues { (_, values) ->
+            (values as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.takeIf { p -> p.isString }?.content }
+        }.orEmpty()
         return FocusAnalysisResult(obj.number("intensity").coerceIn(0.65,1.35), obj.reason("intensityReason"),
-            tasks, obj.id(), obj.steps())
+            tasks, obj.id(), obj.steps(), allocations, steps)
     }
 
     internal fun parseEvaluation(content: String, mode: RecordMode): TaskEvaluation {

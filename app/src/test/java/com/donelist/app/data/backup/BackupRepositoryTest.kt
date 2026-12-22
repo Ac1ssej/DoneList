@@ -209,8 +209,8 @@ class BackupRepositoryTest {
         val invalid = listOf(
             "", "{", "{}", text.replace(APP_PACKAGE, "wrong"),
             text.replace("backupSchemaVersion", "missing"),
-            text.replace("\"backupSchemaVersion\":3", "\"backupSchemaVersion\":\"2\""),
-            text.replace("\"backupSchemaVersion\":3", "\"backupSchemaVersion\":4"),
+            text.replace("\"backupSchemaVersion\":4", "\"backupSchemaVersion\":\"2\""),
+            text.replace("\"backupSchemaVersion\":4", "\"backupSchemaVersion\":5"),
             text.replace("focusSessions", "missing"), text.replace("QUANTIFIABLE", "UNKNOWN"),
             text.replace(day, "2026-02-30"), text.replace("\"quantity\":1.0", "\"quantity\":NaN"),
             text.replace("\"quantity\":1.0", "\"quantity\":\"1.0\""),
@@ -393,7 +393,7 @@ class BackupRepositoryTest {
         val raw = requireNotNull(javaClass.getResource("/v1.0.0.json")).readText()
         assertFalse("sourceFocusId" in raw)
         val migrated = BackupValidator.parse(raw)
-        assertEquals(3, migrated.backupSchemaVersion)
+        assertEquals(4, migrated.backupSchemaVersion)
         val data = migrated.data
         val record = data.doneRecords.single()
         assertNull(record.sourceFocusId)
@@ -447,16 +447,15 @@ class BackupRepositoryTest {
     }
 
     @Test fun finalFocusReferencesIncludeLocalWinnersAndCannotStrandChildren() = runBlocking {
-        val linked = done.copy(sourceFocusId = session.id, updatedAt = 10, isAiExtracted = true)
+        val linked = done.copy(sourceFocusId = session.id, updatedAt = 10, isAiExtracted = true, userEdited = true)
         val moved = session.copy(dateKey = "2026-01-09", updatedAt = 901001)
         val partial = empty.copy(doneRecords = listOf(linked))
         repo.importJson(json(partial), MERGE_BY_UUID)
         assertEquals(linked, exported().doneRecords.single())
         val before = exported()
-        val invalid = listOf(empty.copy(focusSessions = listOf(moved)),
+        val invalid = listOf(partial.copy(focusSessions = listOf(moved)),
             partial.copy(doneRecords = listOf(linked.copy(sourceFocusId = UUID.randomUUID().toString()))),
-            partial.copy(focusSessions = listOf(moved.copy(updatedAt = 1)),
-                doneRecords = listOf(linked.copy(dateKey = moved.dateKey, updatedAt = 12))))
+            partial.copy(doneRecords = listOf(linked.copy(dateKey = moved.dateKey))))
         for (bad in invalid) {
             assertTrue(runCatching { repo.importJson(json(bad), MERGE_BY_UUID) }.exceptionOrNull() is IllegalArgumentException)
             assertEquals(before, exported())
@@ -559,9 +558,11 @@ class BackupRepositoryTest {
             milestoneLevel = MilestoneLevel.EXPLORE, completedAt = session.endedAt, sourceFocusId = session.id,
             isAiExtracted = true, planItemId = itemId, difficultySource = DifficultySource.AI_OFFLINE)
         val base = empty.copy(weeklyPlans = listOf(doc.plan), planItems = doc.items,
-            focusSessions = listOf(linked), doneRecords = listOf(original))
+            focusSessions = listOf(linked), doneRecords = listOf(original),
+            focusPlanLinks = listOf(FocusPlanLink(session.id, itemId, session.actualSeconds)))
         repo.importJson(json(base), REPLACE_ALL)
         db.focusSessions().save(listOf(linked.copy(planItemId = null, updatedAt = 1200000, revision = 2)))
+        db.plans().deleteLinks(session.id)
         db.doneRecords().rebind(session.id, null, 1200000)
         val unbound = exported()
         val edited = original.copy(userEdited = true, title = "默画补码电路", detailNote = "独立验证",
@@ -574,6 +575,7 @@ class BackupRepositoryTest {
             val merged = exported()
             assertEquals(edited, merged.doneRecords.single())
             assertNull(merged.focusSessions.single().planItemId)
+            assertTrue(merged.focusPlanLinks.isEmpty())
             repo.importJson(json(second), MERGE_BY_UUID)
             assertEquals(merged, exported())
             db.doneRecords().deleteUneditedExtractions(session.id)
@@ -592,6 +594,7 @@ class BackupRepositoryTest {
         val item = PlanItem(id = "b", planId = "a", code = "A", title = "矩阵", createdAt = 1)
         val local = old.copy(weeklyPlans = listOf(plan), planItems = listOf(item),
             focusSessions = listOf(old.focusSessions.single().copy(planItemId = "b")),
+            focusPlanLinks = listOf(FocusPlanLink(old.focusSessions.single().id, "b", 901)),
             dailySummaries = listOf(old.dailySummaries.single().copy(actionScore = 97, scoreRulesVersion = 1)))
         repo.importJson(json(local), REPLACE_ALL)
         val other = empty.copy(weeklyPlans = listOf(plan.copy(id = "z")),
@@ -606,7 +609,6 @@ class BackupRepositoryTest {
         repo.importJson(json(other), MERGE_BY_UUID)
         assertEquals(after, exported())
         for (bad in listOf(other.copy(weeklyPlans = listOf(plan.copy(id = "z", sourceKey = "bad"))),
-            other.copy(planItems = listOf(other.planItems.single().copy(code = "bad"))),
             other.copy(planItems = emptyList()), other.copy(planItems = listOf(other.planItems.single().copy(substepsJson = "[1]"))))) {
             assertTrue(runCatching { repo.importJson(json(bad), MERGE_BY_UUID) }.isFailure)
             assertEquals(after, exported())
@@ -621,7 +623,7 @@ class BackupRepositoryTest {
     @Test fun importsRecheckDiffPreserveReferencesAndRollbackWholeBatch() = runBlocking {
         var activeId: String? = null
         var notifications = 0
-        val plans = PlanRepository(db, Mutex(), { activeId }) { notifications++ }
+        val plans = PlanRepository(db, Mutex(), { setOfNotNull(activeId) }) { notifications++ }
         val one = plans.preview(track("a","A","B","C","D"))
         val two = plans.preview(track("b","A"))
         assertTrue(runCatching { plans.commit(listOf(one, one)) }.isFailure)
@@ -644,6 +646,7 @@ class BackupRepositoryTest {
         activeId = stale.oldItems.single { it.code == "C" }.id
         db.focusSessions().save(listOf(session.copy(planItemId = a.id, planMatchLocked = true,
             extractionStatus = ExtractionStatus.PENDING, matchedSubstepsJson = "[]")))
+        db.plans().saveLinks(listOf(FocusPlanLink(session.id, a.id, session.actualSeconds)))
         db.doneRecords().save(listOf(done.copy(planItemId = b.id)))
         assertTrue(runCatching { plans.commit(listOf(stale)) }.isFailure)
         val fresh = plans.preview(stale.document)
@@ -664,17 +667,327 @@ class BackupRepositoryTest {
     }
 
     @Test fun manualEditsKeepIdentityAndReportsUseOnlySelectedWeek() = runBlocking {
-        val repo = PlanRepository(db, Mutex(), { null }) {}
+        val repo = PlanRepository(db, Mutex(), { emptySet() }) {}
         val plan = repo.savePlan(WeeklyPlan(sourceKey = "", sourceLabel = "线代", weekStart = day, weekEnd = day, createdAt = 0))
         val item = repo.saveItem(PlanItem(planId = plan.id, code = "", title = "推导", tag = "数学", createdAt = 0))
         val edited = repo.saveItem(item.copy(code = "bad", title = "公式"))
-        assertEquals(item.code, edited.code)
+        assertEquals("bad", edited.code)
+        assertEquals(item.id, edited.id)
         assertTrue(plan.isManual && plan.sourceKey.startsWith("manual-"))
         val focus = session.copy(planItemId = item.id, reflection = "已推导|公式\n证明")
-        val report = PlanWeek(day, day, listOf(plan), listOf(edited), listOf(focus, focus.copy(dateKey = "2026-01-09")),
-            listOf(done)).report()
+        val prior = focus.copy(id = "prior", dateKey = "2026-01-09")
+        val report = PlanWeek(day, day, listOf(plan), listOf(edited), listOf(focus, prior),
+            listOf(done), listOf(FocusPlanLink(focus.id, item.id, 901), FocusPlanLink(prior.id, item.id, 901))).report()
         assertTrue("15 / 60 min" in report && "计划外完成" in report && "刷题" in report)
-        assertEquals("| 01.10 | 线代 | ${item.code} 公式 · 15 min | 已推导\\|公式 证明 |",
+        assertEquals("| 01.10 | 线代 | ${edited.code} 公式 · 15 min | 已推导\\|公式 证明 |",
             quickLine(plan, edited, focus))
+    }
+
+    @Test fun frozenV21ExportBackfillsLinksPreservesLockedSummaryAndRejectsVersionConflicts() = runBlocking {
+        // Generated by the unmodified 56b3dfb BackupRepository.exportJson() with a bound session.
+        val raw = requireNotNull(javaClass.getResource("/v2.1.0.json")).readText()
+        assertFalse("focusPlanLinks" in raw)
+        val backup = BackupValidator.parse(raw)
+        assertEquals(4, backup.backupSchemaVersion)
+        assertEquals("2.1.0", backup.appVersionName)
+        val data = backup.data
+        assertEquals(UserPreferences(), data.preferences)
+        assertTrue(data.doneRecords.single().userEdited && !data.doneRecords.single().planMatchLocked)
+        assertEquals(FocusPlanLink(data.focusSessions.single().id, data.planItems.single().id, 901, """["推导"]"""),
+            data.focusPlanLinks.single())
+        repo.importJson(raw, REPLACE_ALL)
+        assertEquals(data.copy(streakShieldLogs = emptyList()), exported())
+        assertEquals(83, exported().dailySummaries.single().actionScore)
+        for (bad in listOf(raw.replace(""""data":{""", """"data":{"focusPlanLinks":[],"""),
+            raw.replace(""""preferences":{""", """"preferences":{"dayCutoffHour":0,"""),
+            raw.replace(""""doneRecords":[{""", """"doneRecords":[{"planMatchLocked":false,"""))) {
+            assertTrue(runCatching { BackupValidator.parse(bad) }.isFailure)
+        }
+    }
+
+    @Test fun v4RejectsInvalidLinksMirrorsCutoffsAndIntOverflow() {
+        val doc = track("a", "A", "B", "C", "D", "E", "F")
+        val links = doc.items.mapIndexed { i, row -> FocusPlanLink(session.id, row.id, 0, sortOrder = i) }
+        val a = links[0].copy(allocatedSeconds = 900, matchedSubstepsJson = """["甲","乙"]""")
+        val b = links[1].copy(allocatedSeconds = 1, matchedSubstepsJson = """["乙","丙"]""")
+        val focus = session.copy(planItemId = a.planItemId, matchedSubstepsJson = """["甲","乙","丙"]""")
+        val valid = sample.copy(weeklyPlans = listOf(doc.plan), planItems = doc.items, focusSessions = listOf(focus),
+            focusPlanLinks = listOf(b, a) + links.drop(2).take(3))
+        assertEquals(valid, BackupValidator.parse(json(valid)).data)
+        fun invalid(vararg rows: FocusPlanLink) = valid.copy(focusPlanLinks = rows.toList())
+        for (bad in listOf(
+            invalid(), invalid(a, b, b.copy(allocatedSeconds = 0)), invalid(a, b.copy(sessionId = "unknown")),
+            invalid(a, b.copy(planItemId = "unknown")), invalid(a, b.copy(sortOrder = -1)),
+            invalid(a.copy(allocatedSeconds = 902), b.copy(allocatedSeconds = -1)),
+            invalid(a, b.copy(matchedSubstepsJson = "[1]")), invalid(a.copy(allocatedSeconds = 899), b),
+            invalid(a.copy(allocatedSeconds = Int.MAX_VALUE), b.copy(allocatedSeconds = Int.MAX_VALUE),
+                links[2].copy(allocatedSeconds = 903)),
+            valid.copy(focusPlanLinks = valid.focusPlanLinks + links.last()),
+            valid.copy(focusSessions = listOf(focus.copy(planItemId = b.planItemId))),
+            valid.copy(focusSessions = listOf(focus.copy(matchedSubstepsJson = """["甲","丙","乙"]"""))),
+            valid.copy(preferences = UserPreferences(dayCutoffHour = -1)),
+            valid.copy(preferences = UserPreferences(dayCutoffHour = 5)))) {
+            assertTrue(runCatching { BackupValidator.parse(json(bad)) }.isFailure)
+        }
+    }
+
+    @Test fun codeArbitrationUsesRemappedTracksAndRejectsIndependentCollisionsInBothDirections() = runBlocking {
+        val doc = track("math", "A", "B")
+        val a = doc.items.first().copy(updatedAt = 5)
+        val local = empty.copy(weeklyPlans = listOf(doc.plan), planItems = listOf(a, doc.items.last()))
+        val track = doc.plan.copy(id = "new", updatedAt = 3)
+        fun renamed(code: String, time: Long) = empty.copy(weeklyPlans = listOf(track),
+            planItems = listOf(a.copy(planId = track.id, code = code, updatedAt = time)))
+        for ((code, time, expected) in listOf(Triple("Z", 4L, "A"), Triple("C", 5L, "C"), Triple("D", 6L, "D"))) {
+            val remote = renamed(code, time)
+            for ((first, second) in listOf(local to remote, remote to local)) {
+                repo.importJson(json(first), REPLACE_ALL)
+                repo.importJson(json(second), MERGE_BY_UUID)
+                val merged = exported()
+                assertEquals(expected, merged.planItems.single { it.id == a.id }.code)
+                assertTrue(merged.planItems.all { it.planId == "new" })
+                repo.importJson(json(second), MERGE_BY_UUID)
+                assertEquals(merged, exported())
+            }
+        }
+        val collision = renamed("B", 6)
+        for (remote in listOf(collision, collision.copy(weeklyPlans = listOf(track.copy(sourceKey = "other"))))) {
+            for ((first, second) in listOf(local to remote, remote to local)) {
+                repo.importJson(json(first), REPLACE_ALL)
+                val before = exported()
+                assertTrue(runCatching { repo.importJson(json(second), MERGE_BY_UUID) }.exceptionOrNull() is IllegalArgumentException)
+                assertEquals(before, exported())
+            }
+        }
+    }
+
+    @Test fun multiLinkWinnerReplacesWholeGroupAndRemapPreservesStrongestLock() = runBlocking {
+        val doc = track("track", "A", "B", "C")
+        val (a, b, c) = doc.items
+        val first = FocusPlanLink(session.id, a.id, 400, """["甲"]""", AllocationSource.MANUAL, 2)
+        val second = FocusPlanLink(session.id, b.id, 501, """["乙","甲"]""", AllocationSource.CHECKPOINT, 1)
+        val combined = repo.remapLinks(listOf(first, second), mapOf(a.id to c.id, b.id to c.id)).single()
+        assertEquals(FocusPlanLink(session.id, c.id, 901, """["乙","甲"]""", AllocationSource.MANUAL, 1), combined)
+        val base = empty.copy(weeklyPlans = listOf(doc.plan), planItems = doc.items,
+            dailySummaries = listOf(locked.copy(focusTotalSeconds = 901, actionScore = 89, scoreRulesVersion = 1)))
+        val old = base.copy(focusSessions = listOf(session.copy(planItemId = c.id)),
+            focusPlanLinks = listOf(FocusPlanLink(session.id, c.id, 901)))
+        val latest = base.copy(focusSessions = listOf(session.copy(planItemId = b.id,
+            matchedSubstepsJson = """["乙","甲"]""", updatedAt = 999999)), focusPlanLinks = listOf(second, first))
+        for ((left, right) in listOf(old to latest, latest to old)) {
+            repo.importJson(json(left), REPLACE_ALL)
+            repo.importJson(json(right), MERGE_BY_UUID)
+            val merged = exported()
+            assertEquals(latest.focusPlanLinks, merged.focusPlanLinks)
+            assertEquals(latest.focusSessions, merged.focusSessions)
+            assertEquals(base.dailySummaries, merged.dailySummaries)
+            repo.importJson(json(right), MERGE_BY_UUID)
+            assertEquals(merged, exported())
+        }
+    }
+
+    @Test fun extensionAlignsEditedChildrenAndOnlyKeepsWinningMachineSetInEitherDirection() = runBlocking {
+        val next = "2026-01-11"
+        val edited = done.copy(userEdited = true, sourceFocusId = session.id, isAiExtracted = true,
+            title = "手编", difficultyLocked = true, completedAt = 42, updatedAt = 100)
+        val stale = edited.copy(id = UUID.randomUUID().toString(), userEdited = false, title = "旧提取")
+        val fresh = stale.copy(id = UUID.randomUUID().toString(), dateKey = next, title = "新提取")
+        val old = sample.copy(doneRecords = listOf(edited, stale))
+        val latest = sample.copy(focusSessions = listOf(session.copy(dateKey = next, actualSeconds = 1501, updatedAt = 999999)),
+            doneRecords = listOf(fresh), dailySummaries = emptyList())
+        for ((first, second) in listOf(old to latest, latest to old)) {
+            repo.importJson(json(first), REPLACE_ALL)
+            repo.importJson(json(second), MERGE_BY_UUID)
+            val result = exported()
+            assertEquals(setOf(edited.copy(dateKey = next), fresh), result.doneRecords.toSet())
+            val stats = result.dailySummaries.associateBy { it.dateKey }
+            assertEquals(0, stats.getValue(day).doneCount)
+            assertEquals(0L, stats.getValue(day).focusTotalSeconds)
+            assertEquals(2, stats.getValue(next).doneCount)
+            assertEquals(1501L, stats.getValue(next).focusTotalSeconds)
+            repo.importJson(json(second), MERGE_BY_UUID)
+            assertEquals(result, exported())
+        }
+    }
+
+    @Test fun restoredCutoffControlsBothShieldRebuildAndSnapshotName() = runBlocking {
+        val early = repository(Clock.fixed(Instant.parse("2026-01-10T01:00:00Z"), ZoneOffset.UTC))
+        val rows = (2..8).map { done.copy(id = UUID.randomUUID().toString(), dateKey = "2026-01-0$it") } + done
+        val data = sample.copy(doneRecords = rows, preferences = UserPreferences(dayCutoffHour = 2,
+            hideCompletedBlueprint = true, skipCompletedOnImport = true))
+        early.importJson(json(data), REPLACE_ALL)
+        assertTrue(exported().streakShieldLogs.isEmpty())
+        assertEquals(data.preferences, prefs.current().copy(aiApiKey = ""))
+        early.saveAutoBackup()
+        assertTrue(File(directory, "auto_2026-01-09.json").exists())
+        assertEquals("2026-01-09", prefs.current().lastAutoBackupDate)
+        early.importJson(json(data.copy(preferences = UserPreferences())), REPLACE_ALL)
+        assertEquals(listOf(log), exported().streakShieldLogs)
+    }
+
+    @Test fun skippedNewCompletionsNeverClearOldTracksAndStaleOrFailedBatchIsAtomic() = runBlocking {
+        var changes = 0
+        val plans = PlanRepository(db, Mutex(), { emptySet() }) { changes++ }
+        val fresh = plans.preview(track("one", "A", "B"), true)
+        assertTrue(fresh.noOp)
+        assertEquals(2, fresh.skippedCompleted)
+        plans.commit(listOf(fresh))
+        assertTrue(db.plans().all().isEmpty())
+        val base = track("one", "A", "B")
+        plans.commit(listOf(plans.preview(base.copy(items = base.items.map { it.copy(externalStatus = PlanItemStatus.PENDING) }))))
+        val original = exported()
+        val emptyUpdate = plans.preview(track("one", "C", "D"), true)
+        assertTrue(emptyUpdate.noOp && emptyUpdate.archive.isEmpty() && emptyUpdate.remove.isEmpty())
+        plans.commit(listOf(emptyUpdate))
+        assertEquals(original, exported())
+        assertEquals(1, changes)
+        val incoming = track("one", "A", "B", "C", "D")
+        val mixed = incoming.copy(items = incoming.items.map {
+            if (it.code == "D") it.copy(externalStatus = PlanItemStatus.PENDING) else it
+        })
+        val update = plans.preview(mixed, true)
+        assertEquals(listOf("A", "B", "D"), update.effectiveItems.map { it.code })
+        assertEquals(1, update.skippedCompleted)
+        assertEquals(2, update.update)
+        assertEquals(1, update.insert)
+        val second = track("two", "E").let { it.copy(items = listOf(it.items.single().copy(externalStatus = PlanItemStatus.PENDING))) }
+        val batch = listOf(update, plans.preview(second, true))
+        db.openHelper.writableDatabase.execSQL("""CREATE TRIGGER abort_second BEFORE INSERT ON weekly_plans
+            WHEN NEW.source_key='two' BEGIN SELECT RAISE(ABORT, 'forced'); END""")
+        assertTrue(runCatching { plans.commit(batch) }.isFailure)
+        assertEquals(original, exported())
+        assertEquals(1, changes)
+        db.openHelper.writableDatabase.execSQL("DROP TRIGGER abort_second")
+        plans.commit(batch)
+        assertTrue(runCatching { plans.commit(batch) }.isFailure)
+        val rows = db.plans().children(base.plan.id)
+        assertEquals(listOf("A", "B", "D"), rows.map { it.code })
+        assertEquals(original.planItems.map { it.id }.toSet(), rows.take(2).map { it.id }.toSet())
+        assertTrue(rows.take(2).all { it.externalStatus == PlanItemStatus.DONE })
+        plans.markDone(listOf(rows.last().id, rows.last().id))
+        val completed = db.plans().children(base.plan.id)
+        plans.markDone(completed.map { it.id })
+        assertEquals(completed, db.plans().children(base.plan.id))
+        plans.commit(listOf(plans.preview(mixed.copy(items = mixed.items.map { it.copy(externalStatus = PlanItemStatus.PENDING) }), true)))
+        val reimported = db.plans().children(base.plan.id)
+        assertEquals(setOf("A", "B", "D"), reimported.filter { it.externalStatus == PlanItemStatus.DONE }.map { it.code }.toSet())
+        assertEquals("C", reimported.single { it.externalStatus == PlanItemStatus.PENDING }.code)
+    }
+
+    @Test fun customCodeIsUniquePerTrackAndOnlyGeneratedCodesAreHidden() = runBlocking {
+        val plans = PlanRepository(db, Mutex(), { emptySet() }) {}
+        val one = track("one", "M-ABC-2026")
+        val two = track("two", "B")
+        plans.commit(listOf(plans.preview(one), plans.preview(two)))
+        val old = db.plans().children(one.plan.id).single()
+        assertEquals("M-ABC-2026 · 原题", old.label)
+        val auto = plans.saveItem(old.copy(code = " "))
+        assertTrue(auto.isAutoCode && auto.displayCode.isEmpty() && auto.label == auto.title)
+        assertFalse(auto.code in quickLine(one.plan, auto))
+        assertFalse(auto.code in PlanWeek(day, day, listOf(one.plan), listOf(auto), emptyList(), emptyList()).report())
+        assertEquals(auto.code, plans.saveItem(auto.copy(code = "")).code)
+        assertFalse(auto.copy(code = "M-123456789").isAutoCode)
+        assertTrue(auto.copy(code = "M-1234567890").isAutoCode)
+        val input = PlanItem(planId = one.plan.id, code = " B ", title = "复习", tag = "数学", createdAt = 0)
+        val custom = plans.saveItem(input)
+        assertEquals("B", custom.code)
+        assertTrue(runCatching { plans.saveItem(input.copy(id = "other")) }.isFailure)
+        assertTrue(runCatching { plans.saveItem(custom.copy(code = auto.code)) }.isFailure)
+        assertTrue(runCatching { plans.saveItem(custom.copy(code = "a".repeat(49))) }.isFailure)
+        assertEquals(custom, db.plans().item(custom.id))
+    }
+
+    @Test fun nonPrimaryReferencesAreArchivedAndWholeTrackRemovalRenormalizesOnlyOnce() = runBlocking {
+        val plans = PlanRepository(db, Mutex(), { emptySet() }) {}
+        val remove = track("one", "A", "B")
+        val keep = track("two", "C", "D")
+        plans.commit(listOf(plans.preview(remove), plans.preview(keep)))
+        val (a, b) = remove.items
+        val (c, d) = keep.items
+        val links = listOf(FocusPlanLink(session.id, a.id, 1, """["甲"]"""),
+            FocusPlanLink(session.id, b.id, 897, """["乙"]""", sortOrder = 1),
+            FocusPlanLink(session.id, c.id, 1, """["丙"]""", AllocationSource.MANUAL, 2),
+            FocusPlanLink(session.id, d.id, 2, """["丁","丙"]""", AllocationSource.CHECKPOINT, 3))
+        db.focusSessions().save(listOf(session.withLinks(links).copy(planMatchLocked = true, extractionStatus = ExtractionStatus.PENDING)))
+        db.plans().saveLinks(links)
+        db.doneRecords().save(listOf(done.copy(planItemId = b.id)))
+        val preview = plans.preview(track("two", "C"))
+        assertEquals(d.id, preview.archive.single().id)
+        plans.commit(listOf(preview))
+        assertTrue(db.plans().item(d.id)!!.isArchived)
+        plans.deletePlan(remove.plan.id)
+        val result = exported()
+        val row = result.focusSessions.single()
+        assertEquals(2L, row.revision)
+        assertEquals(c.id, row.planItemId)
+        assertTrue(row.planMatchLocked)
+        assertEquals(ExtractionStatus.DONE, row.extractionStatus)
+        assertEquals("""["丙","丁"]""", row.matchedSubstepsJson)
+        assertEquals(listOf(300, 601), result.focusPlanLinks.map { it.allocatedSeconds })
+        assertEquals(listOf(AllocationSource.MANUAL, AllocationSource.CHECKPOINT), result.focusPlanLinks.map { it.allocationSource })
+        assertNull(result.doneRecords.single().planItemId)
+        assertEquals(2L, result.doneRecords.single().revision)
+        plans.deleteItem(c.id)
+        assertEquals(901, exported().focusPlanLinks.single().allocatedSeconds)
+        plans.deleteItem(d.id)
+        val last = exported()
+        assertTrue(last.focusPlanLinks.isEmpty())
+        assertEquals("[]", last.focusSessions.single().matchedSubstepsJson)
+        assertFalse(last.focusSessions.single().planMatchLocked)
+        assertEquals(sample.dailySummaries, last.dailySummaries)
+    }
+
+    @Test fun losingMachineOnlyDayCannotRestoreStaleScoresOrChildren() = runBlocking {
+        val old = sample.copy(doneRecords = listOf(done.copy(isAiExtracted = true, sourceFocusId = session.id)),
+            dailySummaries = listOf(locked.copy(actionScore = 90, focusTotalSeconds = 901, doneCount = 1)))
+        val moved = session.copy(dateKey = "2026-01-11", updatedAt = session.updatedAt + 1)
+        repo.importJson(json(empty.copy(focusSessions = listOf(moved))), REPLACE_ALL)
+        repo.importJson(json(old), MERGE_BY_UUID)
+        val result = exported()
+        assertTrue(result.doneRecords.isEmpty())
+        val prior = result.dailySummaries.single { it.dateKey == day }
+        assertEquals(0, prior.actionScore)
+        assertEquals(0L, prior.focusTotalSeconds)
+        assertEquals(0, prior.doneCount)
+        assertEquals(locked.summaryText, prior.summaryText)
+        repo.importJson(json(old), MERGE_BY_UUID)
+        assertEquals(result, exported())
+    }
+
+    @Test fun mergeIntoEmptyDbPreservesUntouchedHistoricalScoresAndV1RulesVersion() = runBlocking {
+        val rawV21 = requireNotNull(javaClass.classLoader!!.getResource("v2.1.0.json")).readText()
+        repo.importJson(json(empty), REPLACE_ALL)
+        repo.importJson(rawV21, MERGE_BY_UUID)
+        val mergedV21 = exported()
+        assertEquals(83, mergedV21.dailySummaries.single().actionScore)
+        repo.importJson(rawV21, MERGE_BY_UUID)
+        assertEquals(mergedV21, exported())
+
+        val v1Day = "2025-11-20"
+        val v1Record = done.copy(id = UUID.randomUUID().toString(), dateKey = v1Day,
+            taskRawScore = 20.0, difficultyScore = 1.0, quantity = 1.0, completedAt = 100)
+        val v1Focus = FocusSession(dateKey = v1Day, mode = FocusMode.COUNTDOWN, plannedSeconds = 1500,
+            actualSeconds = 300, flowState = FlowState.DISTRACTED, efficiencyFactor = 0.70,
+            startedAt = 1000, endedAt = 301000, updatedAt = 301000)
+        val v1Summary = DailySummary(dateKey = v1Day, scoreRulesVersion = 1, actionScore = 17,
+            taskRawTotal = 20.0, focusTotalSeconds = 300, focusEfficiency = 0.75, focusBaseScore = 4.0,
+            doneCount = 1, summaryText = "v1历史", summarySource = SummarySource.AI_OFFLINE, updatedAt = 400000)
+        val v1Backup = empty.copy(habits = listOf(habit), doneRecords = listOf(v1Record),
+            focusSessions = listOf(v1Focus), dailySummaries = listOf(v1Summary))
+        repo.importJson(json(empty), REPLACE_ALL)
+        repo.importJson(json(v1Backup), MERGE_BY_UUID)
+        val mergedV1 = exported()
+        val preserved = mergedV1.dailySummaries.single { it.dateKey == v1Day }
+        assertEquals(17, preserved.actionScore)
+        assertEquals(1, preserved.scoreRulesVersion)
+        repo.importJson(json(v1Backup), MERGE_BY_UUID)
+        assertEquals(mergedV1, exported())
+
+        val extra = done.copy(id = UUID.randomUUID().toString(), dateKey = v1Day,
+            taskRawScore = 20.0, completedAt = 500, updatedAt = 500)
+        repo.importJson(json(empty.copy(habits = listOf(habit), doneRecords = listOf(extra))), MERGE_BY_UUID)
+        val mixed = exported().dailySummaries.single { it.dateKey == v1Day }
+        assertEquals(2, mixed.doneCount)
+        assertEquals(2, mixed.scoreRulesVersion)
     }
 }

@@ -8,6 +8,8 @@ import com.donelist.app.domain.engine.ActionScoreConfig
 import com.donelist.app.domain.model.*
 import java.util.UUID
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 
 @Serializable
 @Entity(tableName = "habits")
@@ -63,7 +65,8 @@ data class DoneRecord(
     @ColumnInfo(name = "is_ai_extracted", defaultValue = "0") val isAiExtracted: Boolean = false,
     @ColumnInfo(name = "user_edited", defaultValue = "0") val userEdited: Boolean = false,
     @ColumnInfo(name = "plan_item_id") val planItemId: String? = null,
-    @ColumnInfo(name = "matched_substeps_json", defaultValue = "'[]'") val matchedSubstepsJson: String = "[]"
+    @ColumnInfo(name = "matched_substeps_json", defaultValue = "'[]'") val matchedSubstepsJson: String = "[]",
+    @ColumnInfo(name = "plan_match_locked", defaultValue = "0") val planMatchLocked: Boolean = false
 )
 
 @Serializable
@@ -186,4 +189,35 @@ data class PlanItem(
 ) {
     @get:androidx.room.Ignore
     val substeps: List<String> get() = kotlinx.serialization.json.Json.decodeFromString(substepsJson)
+}
+
+@Serializable
+@Entity(
+    tableName = "focus_plan_links",
+    primaryKeys = ["session_id", "plan_item_id"],
+    indices = [Index("plan_item_id", name = "idx_focus_plan_links_item")]
+)
+data class FocusPlanLink(
+    @ColumnInfo(name = "session_id") val sessionId: String,
+    @ColumnInfo(name = "plan_item_id") val planItemId: String,
+    @ColumnInfo(name = "allocated_seconds") val allocatedSeconds: Int,
+    @ColumnInfo(name = "matched_substeps_json", defaultValue = "'[]'") val matchedSubstepsJson: String = "[]",
+    @ColumnInfo(name = "allocation_source", defaultValue = "'WEIGHTED'") val allocationSource: AllocationSource = AllocationSource.WEIGHTED,
+    @ColumnInfo(name = "sort_order", defaultValue = "0") val sortOrder: Int = 0
+)
+
+private val AUTO_CODE_REGEX = Regex("^M-[a-z0-9]{10,}$")
+val PlanItem.isAutoCode: Boolean get() = AUTO_CODE_REGEX.matches(code)
+val PlanItem.displayCode: String get() = if (isAutoCode) "" else code
+val PlanItem.label: String get() = if (isAutoCode) title else "$code · $title"
+
+internal val linkOrder = compareBy(FocusPlanLink::sortOrder, FocusPlanLink::planItemId)
+
+internal fun List<FocusPlanLink>.mergedSteps() =
+    flatMap { Json.decodeFromString<List<String>>(it.matchedSubstepsJson) }.distinct()
+
+internal fun FocusSession.withLinks(links: List<FocusPlanLink>): FocusSession {
+    val ordered = links.sortedWith(linkOrder)
+    return copy(planItemId = ordered.firstOrNull()?.planItemId,
+        matchedSubstepsJson = Json.encodeToString(ordered.mergedSteps()))
 }

@@ -3,6 +3,7 @@ package com.donelist.app.data.ai
 import com.donelist.app.data.local.dao.PlanDao
 import com.donelist.app.data.local.entity.*
 import com.donelist.app.domain.model.PlanPriority
+import com.donelist.app.domain.model.AllocationSource
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
@@ -16,7 +17,7 @@ private fun hasCode(text: String, code: String) =
     Regex("(?<![a-zA-Z0-9_-])" + Regex.escape(code) + "(?![a-zA-Z0-9_-])", RegexOption.IGNORE_CASE).containsMatchIn(text)
 
 private fun PlanItemPrompt.rank(text: String, tag: String): Int {
-    val codeHit = hasCode(text,code)
+    val codeHit = code.isNotBlank() && hasCode(text,code)
     val overlap = title.keywords().count { it in text.lowercase() }
     return when {
         codeHit && !ambiguousCode -> 10000
@@ -39,9 +40,9 @@ internal fun PlanItemPrompt.evidence(phrases: List<String>) = substeps.filter { 
 }
 
 private fun PlanItem.prompt(label: String, full: Boolean) = PlanItemPrompt(
-    id, code, label, groupName, title, tag, difficultyAnchor,
+    id, displayCode, label, groupName, title, tag, difficultyAnchor,
     if (full) difficultyContext else difficultyContext.limitChars(80), substeps, doneCriteria,
-    if (full) externalNote else "", version = updatedAt, archived = isArchived
+    if (full) externalNote else "", version = updatedAt, archived = isArchived, estimatedMinutes = estimatedMinutes
 )
 
 private suspend fun PlanDao.candidatePrompts(day: String, text: String, tag: String): List<PlanItemPrompt> {
@@ -68,11 +69,16 @@ private suspend fun PlanDao.candidatePrompts(day: String, text: String, tag: Str
     return selected
 }
 
-internal suspend fun PlanDao.inputFor(row: FocusSession): FocusReflectionInput {
+internal suspend fun PlanDao.inputFor(row: FocusSession, includeProgress: Boolean = false): FocusReflectionInput {
     val input = row.analysisInput()
-    if (row.planMatchLocked) {
-        val item = row.planItemId?.let { item(it) }
-        return input.copy(boundPlanItem = item?.prompt(plan(item.planId)?.sourceLabel.orEmpty(), true), planMatchLocked = true)
+    val links = linksForSession(row.id)
+    if (row.planMatchLocked || links.size > 1 || links.any { it.allocationSource >= AllocationSource.CHECKPOINT }) {
+        val bound = links.map { link ->
+            val item = requireNotNull(item(link.planItemId))
+            val prompt = item.prompt(plan(item.planId)?.sourceLabel.orEmpty(), true)
+            if (includeProgress) prompt.copy(focusedSeconds = seconds(item.id) - link.allocatedSeconds) else prompt
+        }
+        return input.copy(boundPlanItem = bound.firstOrNull(), boundPlanItems = bound, planMatchLocked = true)
     }
     return input.copy(candidatePlanItems = candidatePrompts(row.dateKey, row.reflection, row.tag))
 }
@@ -80,6 +86,10 @@ internal suspend fun PlanDao.inputFor(row: FocusSession): FocusReflectionInput {
 internal suspend fun PlanDao.inputFor(row: DoneRecord): TaskInput {
     val input = row.input()
     if (row.sourceFocusId != null) return input
+    if (row.planMatchLocked) {
+        val item = row.planItemId?.let { item(it) }
+        return input.copy(boundPlanItem = item?.prompt(plan(item.planId)?.sourceLabel.orEmpty(), true))
+    }
     return input.copy(candidatePlanItems = candidatePrompts(row.dateKey, row.title + " " + row.detailNote, row.tag))
 }
 
@@ -87,8 +97,19 @@ private fun PlanItemPrompt?.clean(steps: List<String>) =
     this?.substeps.orEmpty().filter { allowed -> steps.any { it.normal() == allowed.normal() } }.distinct()
 
 internal fun FocusAnalysisResult.sanitize(input: FocusReflectionInput): FocusAnalysisResult {
-    val target = input.boundPlanItem ?: input.candidatePlanItems.find { !input.planMatchLocked && it.id == matchedPlanItemId }
-    return copy(matchedPlanItemId = target?.id, matchedSubsteps = target.clean(matchedSubsteps))
+    val bound = input.bindings
+    val primary = bound.firstOrNull() ?: input.candidatePlanItems.find { !input.planMatchLocked && it.id == matchedPlanItemId }
+    val allowed = bound.ifEmpty { listOfNotNull(primary) }.associateBy { it.id }
+    val steps = allowed.mapValues { (id, item) ->
+        item.clean(matchedSubstepsByItem[id] ?: if (id == primary?.id) matchedSubsteps else emptyList())
+    }
+    val weights = itemAllocations.filterKeys { it in allowed }
+    val valid = bound.isNotEmpty() && weights.size == bound.size && weights.values.all { it.isFinite() && it > 0 }
+    return copy(matchedPlanItemId = primary?.id, matchedSubsteps = steps[primary?.id].orEmpty(),
+        matchedSubstepsByItem = steps, itemAllocations = if (valid) weights else emptyMap(),
+        extractedTasks = extractedTasks.map { task ->
+            task.copy(planItemId = task.planItemId?.takeIf { it in allowed } ?: primary?.id)
+        })
 }
 
 internal fun TaskEvaluation.sanitize(input: TaskInput): TaskEvaluation {

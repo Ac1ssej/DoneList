@@ -12,7 +12,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
-import com.donelist.app.data.ai.localTime
+import com.donelist.app.domain.engine.LogicalDay
 import com.donelist.app.domain.engine.ActionScoreEngine
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
@@ -56,7 +56,8 @@ internal fun MinutesDialog(title: String, initial: Int, close: () -> Unit, max: 
 }
 
 @Composable
-fun FocusScreen(today: LocalDate, prefs: UserPreferences, vm: TodayViewModel, prefill: PlanItem? = null) {
+fun FocusScreen(today: LocalDate, prefs: UserPreferences, vm: TodayViewModel,
+                prefill: PlanItem? = null, onPrefillApplied: () -> Unit = {}) {
     val focus = vm.focus
     val active by focus.active.collectAsState(null)
     val rating by focus.rating.collectAsState()
@@ -91,7 +92,7 @@ fun FocusScreen(today: LocalDate, prefs: UserPreferences, vm: TodayViewModel, pr
                 }
             }
         }
-        item { Timer(active, prefs, vm, today, prefill) }
+        item { Timer(active, prefs, vm, today, prefill, onPrefillApplied) }
         item {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text("今日独立专注流水", style = type.titleMedium)
@@ -113,12 +114,35 @@ internal fun ReflectionField(text: String, change: (String) -> Unit) {
 
 @Composable
 private fun ReflectionPrompt(row: FocusSession, vm: TodayViewModel) {
-    var text by rememberSaveable { mutableStateOf("") }
+    var text by rememberSaveable { mutableStateOf(row.reflection) }
     var state by rememberSaveable { mutableIntStateOf(-1) }
     val focus = vm.focus
+    val links = vm.links.collectAsState().value[row.id].orEmpty()
+    val items = vm.catalog.collectAsState().value?.second.orEmpty()
+    val pending = links.mapNotNull { link -> items.find { it.id == link.planItemId &&
+        !it.isArchived && it.externalStatus == PlanItemStatus.PENDING } }
+    var checked by rememberSaveable(row.id) { mutableStateOf(emptyList<String>()) }
+    val done = pending.map { it.id }.filter { it in checked }
     Panel {
         Text("刚才这段专注怎么样？", style = type.titleMedium)
+        if (row.mode == FocusMode.COUNTDOWN && row.source == FocusSource.TIMER) {
+            Row(Modifier.horizontalScroll(rememberScrollState())) {
+                for (minutes in listOf(10, 15)) {
+                    TextButton({ vm.submit { check(focus.extendSession(row.id, minutes)) } },
+                        enabled = row.actualSeconds + minutes * 60 <= 28800) { Text("趁热续时 +${minutes}m") }
+                }
+            }
+        }
         SessionPlan(row, vm)
+        pending.forEach { item ->
+            val marked = item.id in checked
+            Row(Modifier.fillMaxWidth().clickable {
+                checked = if (marked) checked - item.id else checked + item.id
+            }, verticalAlignment = Alignment.CenterVertically) {
+                Checkbox(marked, null)
+                Text("标记「${item.label}」已完成")
+            }
+        }
         ReflectionField(text) { text = it }
         Choices(flows, state) { state = if (it == state) -1 else it }
         Text("不选则由 AI 评估，手选后锁定强度。", style = type.bodySmall, color = palette.onSurfaceVariant)
@@ -126,13 +150,14 @@ private fun ReflectionPrompt(row: FocusSession, vm: TodayViewModel) {
             val choice = FlowState.entries.getOrNull(state)
             focus.rating.value = null
             vm.submit {
+                if (done.isNotEmpty()) vm.plans.markDone(done)
                 if (choice != null) {
                     focus.updateIntensity(row.id, ActionScoreEngine.intensity(row.copy(flowState = choice)), choice)
                 }
                 if (text.isNotBlank()) focus.saveReflection(row.id, text.trim())
             }
-        }, enabled = text.isNotBlank() || state >= 0, modifier = Modifier.fillMaxWidth()) {
-            Text(if (text.isBlank() && state >= 0) "保存状态" else "保存并 AI 整理")
+        }, enabled = text.isNotBlank() || state >= 0 || done.isNotEmpty(), modifier = Modifier.fillMaxWidth()) {
+            Text(if (text.isBlank()) "保存状态" else "保存并 AI 整理")
         }
         TextButton(onClick = { focus.rating.value = null }) { Text("暂不写心得") }
     }
@@ -143,7 +168,7 @@ internal fun FocusCard(row: FocusSession, vm: TodayViewModel) {
     var edit by remember { mutableStateOf(false) }
     val mode = if (row.source == FocusSource.MANUAL) "补录" else modes[row.mode.ordinal]
     val intensity = ActionScoreEngine.intensity(row)
-    val range = "${localTime(row.startedAt)} – ${localTime(row.endedAt)}"
+    val range = LogicalDay.formatTimeRange(row.dateKey, row.startedAt, row.endedAt)
     Panel({ edit = true }) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(range, Modifier.weight(1f), style = type.titleMedium)
@@ -172,6 +197,8 @@ internal fun FocusCard(row: FocusSession, vm: TodayViewModel) {
         var manual by remember { mutableStateOf<Double?>(null) }
         var confirm by remember { mutableStateOf(false) }
         Sheet("编辑专注 · $range", { edit = false }) {
+            SessionPlan(row, vm)
+            AllocationEditor(row, vm)
             ReflectionField(reflection) { reflection = it }
             val value = manual ?: intensity
             Text("强度  ${value.fixed()}×   ·   拖动后锁定", style = type.labelLarge)
@@ -193,27 +220,36 @@ internal fun FocusCard(row: FocusSession, vm: TodayViewModel) {
 }
 
 @Composable
-private fun Timer(timer: ActiveFocus?, prefs: UserPreferences, vm: TodayViewModel, today: LocalDate, prefill: PlanItem?) {
+private fun Timer(timer: ActiveFocus?, prefs: UserPreferences, vm: TodayViewModel, today: LocalDate,
+                  prefill: PlanItem?, onPrefillApplied: () -> Unit) {
     val focus = vm.focus
     val context = LocalContext.current
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
     var mode by rememberSaveable { mutableStateOf(FocusMode.COUNTDOWN) }
     var minutes by rememberSaveable(prefs.defaultFocusMinutes) { mutableIntStateOf(prefs.defaultFocusMinutes.coerceIn(1, 240)) }
     var tag by rememberSaveable { mutableStateOf(prefill?.tag.orEmpty()) }
-    var planId by rememberSaveable { mutableStateOf(prefill?.id) }
+    var planIds by rememberSaveable { mutableStateOf(listOfNotNull(prefill?.id)) }
     var locked by rememberSaveable { mutableStateOf(prefill != null) }
     var customize by remember { mutableStateOf(false) }
     var confirm by remember(timer?.sessionId) { mutableStateOf(false) }
     val rest = timer?.phase == Phase.BREAK
     val stopwatch = (timer?.mode ?: mode) == FocusMode.STOPWATCH
     val planned = timer?.plannedSeconds ?: if (stopwatch) 0 else minutes * 60
+    LaunchedEffect(prefill) {
+        if (prefill != null && timer == null) {
+            planIds = listOf(prefill.id)
+            tag = prefill.tag
+            locked = true
+            onPrefillApplied()
+        }
+    }
     LaunchedEffect(timer?.sessionId) {
         if (timer != null && !rest) {
             mode = timer.mode
             tag = timer.tag
-            planId = null
+            planIds = emptyList()
             locked = false
-            if (!stopwatch) minutes = planned / 60
+            if (!stopwatch && !timer.extendingExisting) minutes = (planned / 60).coerceIn(1, 240)
         }
     }
     var elapsed by remember(timer) { mutableIntStateOf((timer?.elapsedMs(FocusTime.now(context)) ?: 0L).div(1000).toInt()) }
@@ -229,7 +265,7 @@ private fun Timer(timer: ActiveFocus?, prefs: UserPreferences, vm: TodayViewMode
         }
     }
     val seconds = if (stopwatch) elapsed else (planned - elapsed).coerceAtLeast(0)
-    val canFinish = !rest && elapsed >= 60
+    val canFinish = !rest && elapsed >= 60 && elapsed > (timer?.baseActualSeconds ?: 0)
     Panel {
         if (timer == null) Segments(modes, mode.ordinal) { mode = FocusMode.entries[it] }
         else Text(if (rest) "休息中" else modes[timer.mode.ordinal] + "  " + timer.tag,
@@ -252,6 +288,7 @@ private fun Timer(timer: ActiveFocus?, prefs: UserPreferences, vm: TodayViewMode
                 else String.format(Locale.ROOT, "%d:%02d:%02d", seconds / 3600, seconds / 60 % 60, seconds % 60)
             Text(display, style = type.displayLarge, fontSize = if (seconds < 3600) 50.sp else 34.sp)
         }
+        if (timer != null && !rest) Checkpoint(timer, today, vm)
         if (stopwatch) {
             val prompt = when {
                 timer == null -> "正计时满 1 分钟后计入专注记录"
@@ -274,10 +311,10 @@ private fun Timer(timer: ActiveFocus?, prefs: UserPreferences, vm: TodayViewMode
                 }
             }
             TagField(tag, vm) { tag = it }
-            PlanChoice(today, vm, planId, locked) { item, lock ->
-                planId = item?.id
+            PlanMultiChoice(today, vm, planIds, locked) { items, lock ->
+                planIds = items.map { it.id }
                 locked = lock
-                if (tag.isBlank()) tag = item?.tag.orEmpty()
+                if (tag.isBlank()) tag = items.firstOrNull()?.tag.orEmpty()
             }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -288,7 +325,7 @@ private fun Timer(timer: ActiveFocus?, prefs: UserPreferences, vm: TodayViewMode
                 vm.submit {
                     when {
                         timer == null -> focus.start(mode, minutes, tag, breakAfterFocus = prefs.countdownBreakReminder,
-                            planItemId = planId, planMatchLocked = locked)
+                            planItemIds = planIds, planMatchLocked = locked)
                         timer.isRunning -> focus.pause()
                         else -> focus.resume()
                     }
@@ -307,4 +344,38 @@ private fun Timer(timer: ActiveFocus?, prefs: UserPreferences, vm: TodayViewMode
     if (confirm) AlertDialog(onDismissRequest = { confirm = false }, title = { Text("保留这段专注吗？") },
         confirmButton = { TextButton(onClick = { vm.submit { focus.finish() } }) { Text("提前结束并记录") } },
         dismissButton = { TextButton(onClick = { vm.submit { focus.reset() } }) { Text("直接重置不记录") } })
+}
+
+@Composable
+private fun Checkpoint(timer: ActiveFocus, today: LocalDate, vm: TodayViewModel) {
+    val catalog by vm.catalog.collectAsState()
+    val (plans, items) = catalog ?: return
+    val current = items.find { it.id == timer.currentSegmentItemId }
+    val planIds = plans.filter { today.toString() in it.weekStart..it.weekEnd }.map { it.id }
+    val options = items.filter { !it.isArchived && (it.planId in planIds || it.id in timer.planItemIds) }
+    var switching by remember(timer.sessionId) { mutableStateOf(false) }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(current?.label ?: "尚未指定当前项", Modifier.weight(1f), style = type.titleSmall)
+        AssistChip({ switching = true }, label = { Text("切任务") })
+    }
+    if (switching) Sheet("切任务", { switching = false }) {
+        var mark by remember { mutableStateOf(false) }
+        if (options.isEmpty()) Text("本周还没有可切换的计划项")
+        if (timer.planItemIds.size >= 5) Text("本次已挂靠 5 项，可在这些任务间切换。")
+        options.forEach { item ->
+            val available = item.id != current?.id && (item.id in timer.planItemIds || timer.planItemIds.size < 5)
+            TextButton({
+                switching = false
+                vm.submit { check(vm.focus.switchCheckpoint(item.id, mark)) }
+            }, Modifier.testTag("switch-${item.id}"), enabled = available) {
+                Text(item.label)
+            }
+        }
+        if (current != null && !current.isArchived && current.externalStatus == PlanItemStatus.PENDING) {
+            Row(Modifier.fillMaxWidth().clickable { mark = !mark }, verticalAlignment = Alignment.CenterVertically) {
+                Checkbox(mark, null)
+                Text("同时标记当前项已完成")
+            }
+        }
+    }
 }

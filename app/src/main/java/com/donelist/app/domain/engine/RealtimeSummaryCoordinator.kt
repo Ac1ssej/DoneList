@@ -4,6 +4,7 @@ import androidx.room.withTransaction
 import com.donelist.app.data.ai.*
 import com.donelist.app.data.local.DoneListDatabase
 import com.donelist.app.data.local.entity.DailySummary
+import com.donelist.app.data.local.entity.displayCode
 import com.donelist.app.domain.model.SummarySource
 import java.security.MessageDigest
 import java.time.LocalDate
@@ -73,24 +74,27 @@ class RealtimeSummaryCoordinator(
         val sessions = db.focusSessions().forDay(day)
         val orders = sessions.mapIndexed { index, row -> row.id to index + 1 }.toMap()
         val records = db.doneRecords().forDay(day)
-        val ids = (records.mapNotNull { it.planItemId } + sessions.mapNotNull { it.planItemId }).distinct()
+        val links = sessions.associate { it.id to db.plans().linksForSession(it.id) }
+        val ids = (records.mapNotNull { it.planItemId } + links.values.flatten().map { it.planItemId }).distinct()
         val items = ids.mapNotNull { db.plans().item(it) }.associateBy { it.id }
         val plans = db.plans().covering(day).map { plan ->
             WeeklyPlanSummaryInput(plan.sourceLabel, plan.weekTheme, plan.weeklyContext,
                 items.values.filter { it.planId == plan.id }.map {
-                    PlanProgress(it.code, it.title, db.plans().seconds(it.id) / 60, it.estimatedMinutes)
+                    PlanProgress(it.displayCode, it.title, db.plans().seconds(it.id) / 60, it.estimatedMinutes)
                 })
         }
         return SummaryContext(
             day, records.map {
-                ScoredTask(it.input(), it.difficultyScore, it.taskRawScore, localTime(it.completedAt),
+                ScoredTask(it.input(), it.difficultyScore, it.taskRawScore, LogicalDay.formatInstantTime(day, it.completedAt),
                     it.tag, it.sourceFocusId?.let(orders::get),
-                    items[it.planItemId]?.code.orEmpty(), items[it.planItemId]?.title.orEmpty())
+                    items[it.planItemId]?.displayCode.orEmpty(), items[it.planItemId]?.title.orEmpty())
             },
             sessions.mapIndexed { index, row ->
+                val bound = links.getValue(row.id).mapNotNull { items[it.planItemId] }
                 FocusInput(row.mode, row.tag, row.actualSeconds, row.flowState, row.efficiencyFactor,
-                    index + 1, row.timeRange(), row.reflection, row.aiIntensity, row.source,
-                    items[row.planItemId]?.code.orEmpty(), items[row.planItemId]?.title.orEmpty())
+                    index + 1, LogicalDay.formatTimeRange(day, row.startedAt, row.endedAt), row.reflection, row.aiIntensity, row.source,
+                    bound.map { it.displayCode }.filter { it.isNotEmpty() }.joinToString("、"),
+                    bound.joinToString("、") { it.title })
             },
             today?.actionScore ?: 0, today?.focusEfficiency ?: 1.0, week.sumOf { it.actionScore } / 7.0,
             week.count { StreakEngine.isActive(it.doneCount, it.focusTotalSeconds) }, plans

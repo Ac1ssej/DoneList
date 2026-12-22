@@ -10,14 +10,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.donelist.app.ui.today.*
-import com.donelist.app.ui.blueprint.PlanChoice
+import com.donelist.app.ui.blueprint.PlanMultiChoice
+import com.donelist.app.domain.engine.LogicalDay
 import java.time.*
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 private val hm = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
-private fun defaultEnd(date: LocalDate) =
-    if (date == LocalDate.now()) LocalTime.now().withSecond(0).withNano(0) else LocalTime.of(20, 0)
+private fun defaultEnd(date: LocalDate, cutoff: Int) =
+    if (date == LogicalDay.today(cutoff)) LocalTime.now().withSecond(0).withNano(0) else LocalTime.of(20, 0)
 
 @Composable
 internal fun ManualSessionSheet(
@@ -25,22 +26,21 @@ internal fun ManualSessionSheet(
     initialPlanId: String? = null, close: () -> Unit
 ) {
     val context = LocalContext.current
+    val cutoff = vm.preferences.collectAsState().value?.dayCutoffHour ?: 0
     var date by rememberSaveable { mutableStateOf(initialDate) }
-    var end by rememberSaveable { mutableStateOf(defaultEnd(date)) }
+    var end by rememberSaveable { mutableStateOf(defaultEnd(date, cutoff)) }
     var start by rememberSaveable { mutableStateOf(end.minusMinutes(25)) }
     var tag by rememberSaveable { mutableStateOf(initialTag) }
     var text by rememberSaveable { mutableStateOf(initialText) }
-    var planId by rememberSaveable { mutableStateOf(initialPlanId) }
+    var planIds by rememberSaveable { mutableStateOf(listOfNotNull(initialPlanId)) }
     var locked by rememberSaveable { mutableStateOf(initialPlanId != null) }
     var custom by remember { mutableStateOf(false) }
     var saving by remember { mutableStateOf(false) }
-    val previous = end < start
-    val zone = ZoneId.systemDefault()
-    val from = date.minusDays(if (previous) 1 else 0).atTime(start).atZone(zone)
-    val to = date.atTime(end).atZone(zone)
+    val (from, to) = LogicalDay.resolveManualWindow(date, start, end, cutoff)
+    val previous = from.toLocalDate() < date
     val duration = Duration.between(from, to).toMinutes()
     val error = when {
-        to.toInstant() > Instant.now() -> "结束时间不能晚于现在"
+        date > LogicalDay.today(cutoff) || to.toInstant() > Instant.now() -> "结束时间不能晚于现在"
         duration !in 1L..480L -> "时长应为 1 到 480 分钟"
         from.toEpochSecond() < 0 -> "请选择有效的开始时间"
         else -> null
@@ -53,9 +53,9 @@ internal fun ManualSessionSheet(
         TextButton(onClick = {
             DatePickerDialog(context, { _, year, month, day ->
                 val selected = LocalDate.of(year, month + 1, day)
-                if (selected != date && planId != null) { planId = null; locked = false }
+                if (selected != date && planIds.isNotEmpty()) { planIds = emptyList(); locked = false }
                 date = selected
-                end = defaultEnd(date)
+                end = defaultEnd(date, cutoff)
                 start = end.minusMinutes(duration.takeIf { it in 1..480 } ?: 25)
             }, date.year, date.monthValue - 1, date.dayOfMonth).apply {
                 datePicker.maxDate = System.currentTimeMillis()
@@ -73,20 +73,25 @@ internal fun ManualSessionSheet(
             }
             OutlinedButton({ pick(end) { end = it } }, Modifier.weight(1f)) { Text("结束  ${end.format(hm)}") }
         }
-        Text(error ?: "共 $duration 分钟，计入 $date" + if (previous) "（跨午夜）" else "",
+        val hint = when {
+            to.toLocalDate() > date -> "（次日凌晨）"
+            previous -> "（跨午夜）"
+            else -> ""
+        }
+        Text(error ?: "共 $duration 分钟，计入 $date$hint",
             style = type.labelLarge, color = if (error == null) palette.primary else palette.error)
         TagField(tag, vm) { tag = it }
-        PlanChoice(date, vm, planId, locked) { item, lock ->
-            planId = item?.id
+        PlanMultiChoice(date, vm, planIds, locked) { items, lock ->
+            planIds = items.map { it.id }
             locked = lock
-            if (tag.isBlank()) tag = item?.tag.orEmpty()
+            if (tag.isBlank()) tag = items.firstOrNull()?.tag.orEmpty()
         }
         ReflectionField(text) { text = it }
         Button(onClick = {
             saving = true
             vm.submit {
                 try {
-                    vm.focus.addManualSession(date, start, end, tag, text.trim(), planId, locked)
+                    vm.focus.addManualSession(date, start, end, tag, text.trim(), planIds, locked)
                     close()
                 } finally {
                     saving = false

@@ -30,7 +30,37 @@ fun BlueprintImportScreen(vm: TodayViewModel, close: () -> Unit) {
     var busy by remember { mutableStateOf(false) }
     var paste by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf("") }
-    val valid = queue.mapNotNull { it.preview }
+    val prefs = vm.preferences.collectAsState().value ?: return
+    var skip by remember { mutableStateOf(prefs.skipCompletedOnImport) }
+    var version by remember { mutableIntStateOf(0) }
+    var refreshing by remember { mutableStateOf(false) }
+    val blocked = busy || refreshing
+    val valid = queue.mapNotNull { it.preview }.filterNot { it.noOp }
+    fun refresh(value: Boolean, message: String = "") {
+        val request = ++version
+        refreshing = true
+        error = ""
+        val entries = queue.toList()
+        scope.launch {
+            try {
+                val updated = entries.map { entry ->
+                    val doc = entry.preview?.document
+                    if (doc == null) entry else entry.copy(preview = vm.plans.preview(doc, value))
+                }
+                if (version == request) {
+                    queue.clear()
+                    queue.addAll(updated)
+                    error = message
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                if (request == version) error = "刷新失败，请重新切换开关后确认。"
+            } finally {
+                if (version == request) refreshing = false
+            }
+        }
+    }
     val duplicates = valid.groupingBy { it.document.key }.eachCount().filterValues { it > 1 }.keys
     fun append(files: List<Uri?>, text: String = "") {
         busy = true
@@ -51,7 +81,7 @@ fun BlueprintImportScreen(vm: TodayViewModel, close: () -> Unit) {
                                 requireNotNull(resolver.openInputStream(uri)) { "文件无法读取" }
                                     .bufferedReader().use { it.readText() }
                             }
-                            ImportEntry(name, vm.plans.preview(PlanJsonParser.parse(raw)))
+                            ImportEntry(name, vm.plans.preview(PlanJsonParser.parse(raw), skip))
                         } catch (e: CancellationException) {
                             throw e
                         } catch (e: Exception) {
@@ -66,10 +96,18 @@ fun BlueprintImportScreen(vm: TodayViewModel, close: () -> Unit) {
         if (files.isNotEmpty()) append(files)
     }
     Column(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("不导入已完成任务", Modifier.weight(1f))
+            Switch(skip, { value ->
+                skip = value
+                vm.updatePreferences { it.copy(skipCompletedOnImport = value) }
+                refresh(value)
+            }, Modifier.testTag("skipCompleted"), enabled = !busy)
+        }
         OutlinedButton(onClick = { picker.launch(arrayOf("application/json","text/plain","*/*")) },
-            enabled = !busy, modifier = Modifier.fillMaxWidth()) { Text("选择 JSON 文件（可多选）") }
+            enabled = !blocked, modifier = Modifier.fillMaxWidth()) { Text("选择 JSON 文件（可多选）") }
         Row {
-            TextButton({ paste = true }, enabled = !busy) { Text("粘贴文本") }
+            TextButton({ paste = true }, enabled = !blocked) { Text("粘贴文本") }
             TextButton({ context.copyPrompt() }) { Text("复制伴生提示词") }
         }
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -80,7 +118,7 @@ fun BlueprintImportScreen(vm: TodayViewModel, close: () -> Unit) {
                     Panel {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(entry.name, Modifier.weight(1f), style = type.titleSmall)
-                            TextButton({ queue.removeAt(index) }, enabled = !busy) { Text("移除") }
+                            TextButton({ queue.removeAt(index) }, enabled = !blocked) { Text("移除") }
                         }
                         if (entry.error.isNotEmpty()) Text(entry.error, color = palette.error)
                         entry.preview?.let { preview ->
@@ -93,8 +131,9 @@ fun BlueprintImportScreen(vm: TodayViewModel, close: () -> Unit) {
                             Text(plan.sourceLabel + " · " + if (preview.original == null) "新建轨道" else "更新已有轨道",
                                 style = type.titleMedium)
                             Text("${plan.weekStart} – ${plan.weekEnd}  ${plan.weekTheme}")
-                            Text("新增 ${preview.insert} · 原地更新 ${preview.update} · 归档保留 ${preview.archive.size} · 移除无关联旧项 ${preview.remove.size}",
+                            Text("新增 ${preview.insert} · 原地更新 ${preview.update} · 跳过已完成 ${preview.skippedCompleted} · 归档 ${preview.archive.size} · 移除 ${preview.remove.size}",
                                 color = palette.primary, style = type.bodyMedium)
+                            if (preview.noOp) Text("无有效任务，无需导入此轨道", style = type.labelMedium)
                             TextButton({ expanded = !expanded }) { Text(if (expanded) "收起任务" else "查看全部任务（${doc.items.size}）") }
                             if (expanded) doc.items.forEach {
                                 Text(it.label, style = type.titleSmall)
@@ -106,10 +145,12 @@ fun BlueprintImportScreen(vm: TodayViewModel, close: () -> Unit) {
                 }
             }
         }
-        if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-        if (queue.size > valid.size) Text("仅导入有效文件，错误项将跳过。", style = type.bodySmall)
+        if (blocked) LinearProgressIndicator(Modifier.fillMaxWidth())
+        if (queue.any { it.preview == null }) Text("仅导入有效文件，错误项将跳过。", style = type.bodySmall)
         if (error.isNotBlank()) Text(error, color = palette.error)
+        val upToDate = queue.all { it.preview == null || it.preview.skipCompleted == skip }
         Button(onClick = {
+            if (busy || refreshing || valid.any { it.skipCompleted != skip }) return@Button
             busy = true
             scope.launch {
                 try {
@@ -117,16 +158,12 @@ fun BlueprintImportScreen(vm: TodayViewModel, close: () -> Unit) {
                 } catch (e: CancellationException) {
                     throw e
                 } catch (_: Exception) {
-                    for ((i, entry) in queue.withIndex()) {
-                        val doc = entry.preview?.document ?: continue
-                        queue[i] = entry.copy(preview = vm.plans.preview(doc))
-                    }
-                    error = "导入未完成，已刷新预览。请核对差异和可用空间后再确认。"
+                    refresh(skip, "导入未完成，已刷新预览。请核对差异和可用空间后再确认。")
                     return@launch
                 } finally { busy = false }
                 withContext(Dispatchers.Main.immediate) { close() }
             }
-        }, enabled = !busy && valid.isNotEmpty() && duplicates.isEmpty(), modifier = Modifier.fillMaxWidth()) {
+        }, enabled = !blocked && upToDate && valid.isNotEmpty() && duplicates.isEmpty(), modifier = Modifier.fillMaxWidth()) {
             Text("确认导入（${valid.size} 份轨道）")
         }
     }

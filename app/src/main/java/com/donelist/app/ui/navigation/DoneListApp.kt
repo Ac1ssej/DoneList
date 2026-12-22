@@ -33,7 +33,9 @@ import com.donelist.app.ui.blueprint.*
 import com.donelist.app.data.local.entity.PlanItem
 import com.donelist.app.ui.theme.DoneListTheme
 import com.donelist.app.ui.today.*
-import java.time.LocalDate
+import java.time.Clock
+import kotlinx.coroutines.delay
+import com.donelist.app.domain.engine.LogicalDay
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
@@ -43,18 +45,30 @@ private enum class Tab(val label: String, val icon: ImageVector) {
 }
 
 @Composable
-fun DoneListApp(currentDate: LocalDate, quickAdd: Int, vm: TodayViewModel = viewModel()) {
+fun DoneListApp(resumeTick: Int, quickAdd: Int, vm: TodayViewModel = viewModel(),
+                clock: () -> Clock = Clock::systemDefaultZone) {
     val prefs by vm.preferences.collectAsState()
     val nav = rememberNavController()
     val entry by nav.currentBackStackEntryAsState()
     val tab = Tab.entries.find { it.name == entry?.destination?.route } ?: Tab.TODAY
     val context = LocalContext.current
-    var today by remember(currentDate) { mutableStateOf(currentDate) }
+    val cutoff = prefs?.dayCutoffHour ?: return
+    var timeChange by remember { mutableIntStateOf(0) }
+    var now by remember(cutoff, resumeTick, timeChange) { mutableStateOf(clock()) }
+    val today = LogicalDay.today(cutoff, now)
+    val lateNight = LogicalDay.isLateNight(now.instant(), cutoff, now.zone)
+    LaunchedEffect(cutoff, resumeTick, timeChange) {
+        while (true) {
+            val current = clock()
+            now = Clock.fixed(current.instant(), current.zone)
+            vm.refreshWidget()
+            delay(LogicalDay.nextTransitionDelayMs(cutoff, now))
+        }
+    }
     DisposableEffect(context) {
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(context: Context, intent: Intent) {
-                today = LocalDate.now()
-                vm.refreshWidget()
+                timeChange++
             }
         }
         context.registerReceiver(receiver, IntentFilter(Intent.ACTION_DATE_CHANGED).apply {
@@ -101,12 +115,15 @@ fun DoneListApp(currentDate: LocalDate, quickAdd: Int, vm: TodayViewModel = view
                     }
                     Text(if (settings) "设置与数据" else if (importing) "导入周计划" else tab.label, style = MaterialTheme.typography.headlineSmall,
                         fontWeight = FontWeight.Bold)
-                    if (!importing && !settings && tab == Tab.TODAY) {
-                        Text(today.format(DateTimeFormatter.ofPattern("M 月 d 日  EEEE", Locale.CHINA)),
-                            Modifier.padding(start = 12.dp), color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            style = MaterialTheme.typography.bodyMedium)
+                    Column(Modifier.weight(1f)) {
+                        if (!importing && !settings && tab == Tab.TODAY) {
+                            Text(today.format(DateTimeFormatter.ofPattern("M 月 d 日  EEEE", Locale.CHINA)),
+                                Modifier.padding(start = 12.dp), color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                style = MaterialTheme.typography.bodyMedium)
+                        }
+                        if (lateNight) Text("熬夜中 · 0$cutoff:00 切日", Modifier.padding(start = 12.dp),
+                            style = type.labelSmall, color = palette.primary)
                     }
-                    Spacer(Modifier.weight(1f))
                     if (!settings && !importing) IconButton(onClick = { picking = true }, enabled = prefs != null) {
                         Icon(Icons.Outlined.Palette, "调色盘")
                     }
@@ -151,15 +168,14 @@ fun DoneListApp(currentDate: LocalDate, quickAdd: Int, vm: TodayViewModel = view
                 composable(Tab.GROWTH.name) { GrowthScreen(today, vm) { nav.navigate("growth_map") } }
                 composable("growth_map") { GrowthMapScreen(today, vm) { nav.popBackStack() } }
                 composable(Tab.BLUEPRINT.name) {
-                    BlueprintScreen(today, vm, { nav.navigate("blueprint_import") }) { selected ->
+                    BlueprintScreen(today, vm, notices, lateNight, { nav.navigate("blueprint_import") }) { selected ->
                         prefill = selected
                         nav.navigate(Tab.FOCUS.name) { popUpTo(Tab.TODAY.name) }
                     }
                 }
                 composable("blueprint_import") { BlueprintImportScreen(vm) { nav.popBackStack() } }
                 composable(Tab.FOCUS.name) {
-                    prefs?.let { FocusScreen(today, it, vm, prefill) }
-                    DisposableEffect(Unit) { onDispose { prefill = null } }
+                    prefs?.let { FocusScreen(today, it, vm, prefill) { prefill = null } }
                 }
                 composable("settings") { prefs?.let { SettingsScreen(it, vm) } }
             }

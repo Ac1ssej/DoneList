@@ -16,3 +16,5 @@ import kotlinx.serialization.Serializable
 @Serializable enum class PlanPriority { MUST, NORMAL, OPTIONAL }
 @Serializable enum class EnergyLevel { HIGH, MEDIUM, LOW }
 @Serializable enum class PlanItemStatus { PENDING, DONE }
+
+@Serializable enum class AllocationSource { WEIGHTED, AI, CHECKPOINT, MANUAL }

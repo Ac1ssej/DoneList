@@ -85,7 +85,7 @@ object PlanJsonParser {
                     estimatedMinutes = integer("estimatedMinutes"), difficultyAnchor = numeric("difficultyAnchor").toDouble(),
                     difficultyContext = text("difficultyContext",""), substepsJson = steps.toString(),
                     doneCriteria = text("doneCriteria",""), suggestedWindow = text("suggestedWindow",""),
-                    externalStatus = PlanItemStatus.valueOf(text("externalStatus","PENDING")),
+                    externalStatus = PlanItemStatus.valueOf(text(if ("status" in this) "status" else "externalStatus", "PENDING")),
                     externalNote = text("externalNote",""), sortOrder = index, createdAt = 0))
             }
         }

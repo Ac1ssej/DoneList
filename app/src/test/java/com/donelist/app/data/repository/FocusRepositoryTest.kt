@@ -17,6 +17,7 @@ import okhttp3.ResponseBody.Companion.toResponseBody
 import kotlinx.serialization.encodeToString
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.withLock
 import org.junit.*
 import org.junit.Assert.*
@@ -56,9 +57,10 @@ class FocusRepositoryTest {
     private val alarms = mutableListOf<ActiveFocus?>()
     private val reminders = mutableListOf<Phase>()
     private var changes = 0
+    private var cutoff = 0
     private fun repository() = FocusRepository(db, store, gate.mutex,
         summaries, ai, scope, { now },
-        { timer, _ -> alarms += timer }, { reminders += it }, { changes++ })
+        { timer, _ -> alarms += timer }, { reminders += it }, { changes++ }, cutoffHour = { cutoff })
 
     @Before fun setup() {
         db = Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(), DoneListDatabase::class.java)
@@ -330,7 +332,7 @@ class FocusRepositoryTest {
         val saved = manual("推导公式")
         val old = request()
         assertEquals(FocusSource.MANUAL, old.input.source)
-        assertEquals("08:00-08:25", old.input.timeRange)
+        assertEquals("08:00–08:25", old.input.timeRange)
         assertEquals(ExtractionStatus.PENDING, saved.extractionStatus)
         assertEquals(saved, session())
         assertEquals("推导公式", records().single().title)
@@ -547,7 +549,7 @@ class FocusRepositoryTest {
         assertEquals(before, records())
         focus.start(FocusMode.COUNTDOWN,1,"研究",planItemId = item.id)
         assertTrue(store.current()!!.planMatchLocked)
-        PlanRepository(db,gate.mutex,{ store.current()?.planItemId }) {}.deleteItem(item.id)
+        PlanRepository(db,gate.mutex,{ store.current()?.referencedPlanItemIds().orEmpty() }) {}.deleteItem(item.id)
         advance(60000)
         focus.finish()
         val timer = db.focusSessions().all().single { it.id != s.id }
@@ -594,5 +596,404 @@ class FocusRepositoryTest {
             assertEquals("在线整理",records().single().title)
             assertEquals(1L,session().revision)
         }
+    }
+
+    @Test fun legacyBoundFocusUpgradesWithoutLosingElapsedTimeAndAllReferencesRoundTrip() = runBlocking {
+        val legacy = ActiveFocus("old", Phase.FOCUS, FocusMode.STOPWATCH, "", 0, 120, now.elapsed,
+            now.wall, now.boot, true, 0, 0, now.wall - 120000, planItemId = "a", planMatchLocked = true)
+        store.save(legacy)
+        val upgraded = store.current()!!
+        assertEquals(listOf("a"), upgraded.planItemIds)
+        assertEquals("a", upgraded.currentSegmentItemId)
+        assertEquals(0, upgraded.currentSegmentStartElapsedSec)
+        assertEquals(120000L, upgraded.elapsedMs(now))
+        val extended = upgraded.copy(planItemIds = listOf("b"), currentSegmentItemId = "c",
+            checkpoints = listOf(FocusCheckpoint("d", 12)), baseLinks = listOf(FocusPlanLink("old", "e", 120)),
+            switchedInSession = true, extendingExisting = true, baseActualSeconds = 120, baseRevision = 5)
+        store.save(extended)
+        assertEquals(extended, store.current())
+        assertEquals(setOf("a", "b", "c", "d", "e"), store.current()!!.referencedPlanItemIds())
+    }
+
+    @Test fun everySingleBindingWriteExportsValidV4AndReplayDoesNotDuplicateLinks() = runBlocking {
+        val repository = backup()
+        suspend fun snapshot() = BackupValidator.parse(repository.exportJson()).data
+        val item = installPlan()
+        focus.start(FocusMode.COUNTDOWN, 1, "研究", planItemId = item.id)
+        val timer = store.current()!!
+        advance(60000)
+        focus.finish()
+        val first = snapshot()
+        assertEquals(FocusPlanLink(timer.sessionId, item.id, 60), first.focusPlanLinks.single())
+        store.save(timer)
+        focus.recover()
+        assertEquals(first.focusPlanLinks, snapshot().focusPlanLinks)
+        focus.delete(timer.sessionId)
+        assertTrue(snapshot().focusPlanLinks.isEmpty())
+        enableOnline()
+        val row = manual("推导补码")
+        val call = request()
+        assertEquals(item.id, snapshot().focusPlanLinks.single().planItemId)
+        call.result.complete(FocusAnalysisResult(1.1, "核验", emptyList(), matchedPlanItemId = item.id,
+            matchedSubsteps = listOf("补码")))
+        withTimeout(5000) { call.job.join() }
+        assertEquals("""["补码"]""", snapshot().focusPlanLinks.single().matchedSubstepsJson)
+        focus.bindPlanItem(row.id, null)
+        assertTrue(snapshot().focusPlanLinks.isEmpty())
+        focus.bindPlanItem(row.id, item.id)
+        assertEquals(FocusPlanLink(row.id, item.id, 1500), snapshot().focusPlanLinks.single())
+        focus.delete(row.id)
+        assertTrue(snapshot().focusPlanLinks.isEmpty())
+    }
+
+    private suspend fun pair(): Pair<PlanItem, PlanItem> {
+        val a = installPlan()
+        val b = a.copy(id = "b", code = "LA-1", title = "矩阵", substepsJson = """["矩阵"]""")
+        db.plans().saveItems(listOf(b))
+        return a to b
+    }
+
+    @Test fun lateSwitchPreservesUnassignedPrefixAndDueSwitchSettlesFirst() = runBlocking {
+        val (a, b) = pair()
+        focus.start(FocusMode.COUNTDOWN, 50, "", planItemIds = listOf(a.id, b.id, b.id))
+        assertNull(store.current()!!.currentSegmentItemId)
+        assertEquals(listOf(a.id, b.id), store.current()!!.planItemIds)
+        advance(2400000)
+        assertTrue(focus.switchCheckpoint(b.id))
+        assertFalse(focus.switchCheckpoint(b.id))
+        advance(600000)
+        assertFalse(focus.switchCheckpoint(a.id, true))
+        assertNull(store.current())
+        val links = db.plans().linksForSession(session().id)
+        assertEquals(listOf(1200, 1800), links.map { it.allocatedSeconds })
+        assertEquals(listOf(AllocationSource.WEIGHTED, AllocationSource.CHECKPOINT), links.map { it.allocationSource })
+        assertEquals(PlanItemStatus.PENDING, db.plans().item(b.id)!!.externalStatus)
+        assertEquals(1, reminders.size)
+        assertEquals(3000L, db.dailySummaries().find(session().dateKey)!!.focusTotalSeconds)
+        assertTrue(focus.saveReflection(session().id, "复习补码 2 分钟，推导矩阵"))
+        assertEquals(links.map { it.allocatedSeconds }, db.plans().linksForSession(session().id).map { it.allocatedSeconds })
+        assertEquals(links.map { it.allocationSource }, db.plans().linksForSession(session().id).map { it.allocationSource })
+    }
+
+    @Test fun pausedSwitchMarksPreviousWithoutReenteringGateAndSurvivesOptionalWriteFailure() = runBlocking {
+        val (a, b) = pair()
+        focus.start(FocusMode.STOPWATCH, 0, "", planItemIds = listOf(a.id))
+        advance(42000)
+        focus.pause()
+        advance(60000)
+        assertTrue(withTimeout(5000) { focus.switchCheckpoint(b.id, true) })
+        assertEquals(PlanItemStatus.DONE, db.plans().item(a.id)!!.externalStatus)
+        assertEquals(42, store.current()!!.currentSegmentStartElapsedSec)
+        advance(60000)
+        focus.resume()
+        advance(20000)
+        db.openHelper.writableDatabase.execSQL("""CREATE TRIGGER fail_done BEFORE UPDATE ON plan_items
+            BEGIN SELECT RAISE(ABORT, 'forced'); END""")
+        assertTrue(focus.switchCheckpoint(a.id, true))
+        assertEquals(a.id, store.current()!!.currentSegmentItemId)
+        assertEquals(PlanItemStatus.PENDING, db.plans().item(b.id)!!.externalStatus)
+        advance(8000)
+        focus.finish()
+        assertEquals(70, session().actualSeconds)
+        assertEquals(listOf(50, 20), db.plans().linksForSession(session().id).map { it.allocatedSeconds })
+    }
+
+    @Test fun invalidBindingsAndSixthItemAreRejectedWithoutChangingTimer() = runBlocking {
+        val a = installPlan()
+        val rows = (1..6).map { a.copy(id = "x$it", code = "X$it", isArchived = it == 6) }
+        db.plans().saveItems(rows)
+        assertTrue(runCatching { focus.start(FocusMode.STOPWATCH, 0, "", planItemIds = (rows.take(5) + a).map { it.id }) }.isFailure)
+        assertNull(store.current())
+        focus.start(FocusMode.STOPWATCH, 0, "", planItemIds = rows.take(5).map { it.id })
+        val before = store.current()
+        for (id in listOf(a.id, rows.last().id, "missing")) assertFalse(focus.switchCheckpoint(id))
+        assertEquals(before, store.current())
+        focus.reset()
+        val row = manual()
+        assertFalse(focus.bindPlanItems(row.id, listOf(rows.last().id)))
+        assertFalse(focus.extendSession(row.id, 10))
+    }
+
+    @Test fun repeatedExtensionPreservesBaselineAndEarlyCommitReplayAndResetAreIdempotent() = runBlocking {
+        val (a, b) = pair()
+        focus.start(FocusMode.COUNTDOWN, 2, "", breakAfterFocus = true, planItemIds = listOf(a.id, b.id))
+        advance(120000)
+        focus.recover()
+        val initial = session()
+        val id = initial.id
+        assertTrue(focus.updateAllocations(id, initial.revision, mapOf(a.id to 90, b.id to 30)))
+        val base = session()
+        assertFalse(focus.extendSession(id, 0))
+        assertFalse(focus.extendSession(id, 121))
+        assertTrue(focus.extendSession(id, 10))
+        val extending = store.current()!!
+        assertTrue(extending.extendingExisting && extending.breakAfterFocus)
+        assertEquals(initial.startedAt, extending.startedAtWallMs)
+        assertEquals(base.revision, extending.baseRevision)
+        assertEquals(120, extending.baseActualSeconds)
+        assertEquals(db.plans().linksForSession(id), extending.baseLinks)
+        assertNull(focus.rating.value)
+        assertFalse(focus.offerBreak.value)
+        assertFalse(focus.extendSession(id, 10))
+        assertFalse(focus.bindPlanItems(id, emptyList()))
+        assertFalse(focus.updateAllocations(id, base.revision, mapOf(a.id to 0, b.id to 120)))
+        assertFalse(focus.saveReflection(id, "推导补码"))
+        assertFalse(focus.updateIntensity(id, 1.2))
+        assertFalse(focus.delete(id))
+        focus.finish()
+        assertNotNull(store.current())
+        advance(20000)
+        focus.finish()
+        val early = session()
+        assertEquals(140, early.actualSeconds)
+        assertEquals(base.revision + 1, early.revision)
+        assertEquals(listOf(105, 35), db.plans().linksForSession(id).map { it.allocatedSeconds })
+        store.save(extending)
+        repository().recover()
+        assertNull(store.current())
+        assertEquals(early, session())
+        assertTrue(focus.extendSession(id, 1))
+        advance(60000)
+        focus.recover()
+        assertEquals(200, session().actualSeconds)
+        val after = db.plans().linksForSession(id)
+        assertEquals(listOf(150, 50), after.map { it.allocatedSeconds })
+        assertTrue(after.all { it.allocationSource == AllocationSource.MANUAL })
+        assertTrue(focus.extendSession(id, 1))
+        val committed = session()
+        advance(50000)
+        focus.reset()
+        assertEquals(0, store.pendingResets())
+        assertNull(store.current())
+        assertEquals(committed, session())
+        assertEquals(after, db.plans().linksForSession(id))
+        db.focusSessions().save(listOf(committed.copy(plannedSeconds = 28800, actualSeconds = 28800)))
+        assertFalse(focus.extendSession(id, 1))
+    }
+
+    @Test fun extensionAcrossCutoffMovesAllChildrenAndRecomputesBothDays() = runBlocking {
+        cutoff = 1
+        val (a, b) = pair()
+        focus.start(FocusMode.COUNTDOWN, 5, "", planItemId = a.id)
+        advance(300000)
+        focus.finish()
+        val base = session()
+        assertEquals(day, base.dateKey)
+        focus.saveReflection(base.id, "推导补码。整理笔记")
+        val edited = records().first().copy(title = "独立手编", userEdited = true, difficultyLocked = true)
+        db.doneRecords().save(listOf(edited))
+        val old = records()
+        assertEquals(2, old.size)
+        assertTrue(focus.extendSession(base.id, 60))
+        advance(600000)
+        assertTrue(focus.switchCheckpoint(b.id))
+        advance(3000000)
+        focus.recover()
+        val next = LocalDate.parse(day).plusDays(1).toString()
+        assertEquals(next, session().dateKey)
+        assertEquals(old.map { it.copy(dateKey = next) }, records())
+        val links = db.plans().linksForSession(base.id)
+        assertEquals(listOf(900, 3000), links.map { it.allocatedSeconds })
+        assertTrue(links.all { it.allocationSource == AllocationSource.CHECKPOINT })
+        assertEquals(0, db.dailySummaries().find(day)!!.doneCount)
+        assertEquals(0L, db.dailySummaries().find(day)!!.focusTotalSeconds)
+        assertEquals(2, db.dailySummaries().find(next)!!.doneCount)
+        assertEquals(3900L, db.dailySummaries().find(next)!!.focusTotalSeconds)
+        BackupValidator.parse(backup().exportJson())
+        Unit
+    }
+
+    @Test fun manualLogicalEndAndPartialOfflineTimeKeepIndividualSubsteps() = runBlocking {
+        cutoff = 2
+        advance(3600000)
+        val (a, b) = pair()
+        val row = focus.addManualSession(LocalDate.parse(day), LocalTime.of(23, 45), LocalTime.of(0, 25), "",
+            "推导补码 10 分钟，复习矩阵", planItemIds = listOf(a.id, b.id))
+        assertEquals(day, row.dateKey)
+        assertEquals("23:45–次日 00:25", LogicalDay.formatTimeRange(day, row.startedAt, row.endedAt))
+        val links = db.plans().linksForSession(row.id)
+        assertEquals(listOf(600, 1800), links.map { it.allocatedSeconds })
+        assertTrue(links.all { it.allocationSource == AllocationSource.AI })
+        assertEquals("""["补码","矩阵"]""", row.matchedSubstepsJson)
+        val children = records().associateBy { it.planItemId }
+        assertEquals("""["补码"]""", children.getValue(a.id).matchedSubstepsJson)
+        assertEquals("""["矩阵"]""", children.getValue(b.id).matchedSubstepsJson)
+        assertTrue(focus.bindPlanItems(row.id, listOf(b.id)))
+        assertTrue(records().all { it.planItemId == b.id })
+        assertEquals("""["矩阵"]""", records().first { "矩阵" in it.title }.matchedSubstepsJson)
+        assertTrue(runCatching { focus.addManualSession(LocalDate.parse(day).plusDays(1), LocalTime.MIDNIGHT,
+            LocalTime.of(0, 10), "") }.isFailure)
+    }
+
+    @Test fun manualAllocationInvalidatesOnlinePassAndCannotBeReplacedByAnotherAnalysis() = runBlocking {
+        val (a, b) = pair()
+        enableOnline()
+        val row = focus.addManualSession(LocalDate.parse(day), LocalTime.of(8, 0), LocalTime.of(8, 30), "",
+            "推导补码，复习矩阵", planItemIds = listOf(a.id, b.id))
+        val call = request()
+        assertEquals(listOf(a.id, b.id), call.input.boundPlanItems.map { it.id })
+        assertEquals(listOf(a.updatedAt, b.updatedAt), call.input.boundPlanItems.map { it.version })
+        val manual = mapOf(a.id to 300, b.id to 1500)
+        assertFalse(focus.updateAllocations(row.id, row.revision + 1, manual))
+        assertFalse(focus.updateAllocations(row.id, row.revision, mapOf(a.id to 1800)))
+        assertFalse(focus.updateAllocations(row.id, row.revision, mapOf(a.id to -1, b.id to 1801)))
+        assertFalse(focus.updateAllocations(row.id, row.revision, mapOf(a.id to 300, b.id to 1501)))
+        assertEquals(ExtractionStatus.PENDING, session().extractionStatus)
+        val update = gate.mutex.withLock {
+            val queued = async(start = CoroutineStart.UNDISPATCHED) { focus.updateAllocations(row.id, row.revision, manual) }
+            call.result.complete(FocusAnalysisResult(1.2, "旧", emptyList(), itemAllocations = mapOf(a.id to 9.0, b.id to 1.0)))
+            queued
+        }
+        assertTrue(withTimeout(5000) { update.await() })
+        withTimeout(5000) { call.job.join() }
+        assertEquals(ExtractionStatus.DONE, session().extractionStatus)
+        assertEquals(row.revision + 1, session().revision)
+        assertFalse(focus.updateAllocations(row.id, row.revision, manual))
+        assertTrue(focus.saveReflection(row.id, "推导补码 20 分钟，复习矩阵"))
+        val next = request()
+        val tasks = listOf(ExtractedTaskItem("补码推导", "", 1.1, MilestoneLevel.KEY_NODE, "推导", "fake"),
+            ExtractedTaskItem("矩阵计算", "", 1.1, MilestoneLevel.KEY_NODE, "计算", b.id))
+        next.result.complete(FocusAnalysisResult(1.2, "终评", tasks, itemAllocations = mapOf(a.id to 9.0, b.id to 1.0),
+            matchedSubstepsByItem = mapOf(a.id to listOf("补码", "矩阵"), b.id to listOf("矩阵", "补码"))))
+        withTimeout(5000) { next.job.join() }
+        val links = db.plans().linksForSession(row.id)
+        assertEquals(manual, links.associate { it.planItemId to it.allocatedSeconds })
+        assertTrue(links.all { it.allocationSource == AllocationSource.MANUAL })
+        val children = records().associateBy { it.title }
+        assertEquals(a.id, children.getValue("补码推导").planItemId)
+        assertEquals("""["补码"]""", children.getValue("补码推导").matchedSubstepsJson)
+        assertEquals(b.id, children.getValue("矩阵计算").planItemId)
+        assertEquals("""["矩阵"]""", children.getValue("矩阵计算").matchedSubstepsJson)
+    }
+
+    @Test fun secondaryVersionChangeAndExtensionInvalidatePendingCalibration() = runBlocking {
+        val (a, b) = pair()
+        enableOnline()
+        focus.start(FocusMode.COUNTDOWN, 10, "", planItemIds = listOf(a.id, b.id))
+        advance(600000)
+        focus.finish()
+        val id = session().id
+        focus.saveReflection(id, "推导补码")
+        val stale = request()
+        db.plans().saveItems(listOf(b.copy(updatedAt = b.updatedAt + 1)))
+        stale.finish("不应出现")
+        assertEquals(ExtractionStatus.DONE, session().extractionStatus)
+        assertEquals("推导补码", records().single().title)
+        focus.saveReflection(id, "推导补码")
+        val valid = request()
+        valid.result.complete(FocusAnalysisResult(1.2, "终评", emptyList(), itemAllocations = mapOf(a.id to 2.0, b.id to 1.0)))
+        withTimeout(5000) { valid.job.join() }
+        assertEquals(listOf(400, 200), db.plans().linksForSession(id).map { it.allocatedSeconds })
+        assertTrue(db.plans().linksForSession(id).all { it.allocationSource == AllocationSource.AI })
+        focus.saveReflection(id, "复习矩阵")
+        val old = request()
+        assertTrue(focus.extendSession(id, 1))
+        old.finish("续时前的过期结果")
+        assertEquals(ExtractionStatus.DONE, session().extractionStatus)
+        assertEquals("复习矩阵", records().single().title)
+        advance(60000)
+        focus.finish()
+        val links = db.plans().linksForSession(id)
+        assertEquals(listOf(440, 220), links.map { it.allocatedSeconds })
+        assertTrue(links.all { it.allocationSource == AllocationSource.AI })
+    }
+
+    @Test fun weekTracksSecondaryHistoryAndSumsAllocatedSecondsBeforeConvertingToMinutes() = runBlocking {
+        val a = installPlan()
+        val other = WeeklyPlan(sourceKey = "math", sourceLabel = "数学", weekStart = day, weekEnd = day, createdAt = 1)
+        val b = a.copy(id = "b", code = "B", planId = other.id)
+        val past = other.copy(id = "past", sourceKey = "old", weekStart = "2026-03-01", weekEnd = "2026-03-01")
+        val c = b.copy(id = "c", planId = past.id)
+        db.plans().save(listOf(other, past))
+        db.plans().saveItems(listOf(b, c))
+        val plans = PlanRepository(db, gate.mutex, { emptySet() }) {}
+        val first = focus.addManualSession(LocalDate.parse(day), LocalTime.of(8, 0), LocalTime.of(8, 2), "",
+            planItemIds = listOf(a.id, b.id))
+        val second = focus.addManualSession(LocalDate.parse(day), LocalTime.of(9, 0), LocalTime.of(9, 2), "",
+            planItemIds = listOf(a.id, b.id))
+        for (row in listOf(first, second)) {
+            assertTrue(focus.updateAllocations(row.id, row.revision, mapOf(a.id to 30, b.id to 90)))
+        }
+        val outside = focus.addManualSession(LocalDate.parse(past.weekStart), LocalTime.of(7, 0), LocalTime.of(7, 2), "",
+            planItemIds = listOf(c.id, b.id))
+        val week = plans.week(day, day).first()
+        assertTrue(week.sessions.any { it.id == outside.id })
+        assertEquals(240L, week.totalSeconds)
+        assertEquals(2, week.weekFocus.size)
+        assertEquals(60L, week.secondsFor(setOf(a.id)))
+        assertEquals(180L, week.secondsFor(setOf(b.id)))
+        assertEquals(180L + db.plans().linksForSession(outside.id).last().allocatedSeconds, db.plans().seconds(b.id))
+        assertEquals(db.plans().seconds(b.id), week.focusedSeconds.getValue(b.id))
+        assertTrue("专注 4 /" in week.report())
+        assertTrue("专注 1 /" in week.report(a.planId))
+        assertTrue("未完成 · 3 /" in week.report(b.planId))
+        assertFalse("外部" in week.report())
+    }
+
+    @Test fun independentProgressDoesNotInvalidateUnchangedPlanVersions() = runBlocking {
+        val (a, b) = pair()
+        enableOnline()
+        val row = focus.addManualSession(LocalDate.parse(day), LocalTime.of(8, 0), LocalTime.of(8, 20), "",
+            "复习矩阵", listOf(a.id, b.id))
+        val pending = request()
+        focus.addManualSession(LocalDate.parse(day), LocalTime.of(9, 0), LocalTime.of(9, 10), "", planItemId = a.id)
+        pending.result.complete(FocusAnalysisResult(1.2, "终评", emptyList(), itemAllocations = mapOf(a.id to 3.0, b.id to 1.0)))
+        withTimeout(5000) { pending.job.join() }
+        assertEquals(listOf(900, 300), db.plans().linksForSession(row.id).map { it.allocatedSeconds })
+    }
+
+    @Test fun removedCheckpointTargetReleasesExactTimeAndChangedExtensionBaselineCannotBeReplayed() = runBlocking {
+        val (a, b) = pair()
+        focus.start(FocusMode.COUNTDOWN, 2, "", planItemId = a.id)
+        advance(60000)
+        assertTrue(focus.switchCheckpoint(b.id))
+        PlanRepository(db, gate.mutex, { store.current()?.referencedPlanItemIds().orEmpty() }) {}.deleteItem(a.id)
+        advance(60000)
+        focus.finish()
+        val row = session()
+        assertEquals(b.id, row.planItemId)
+        assertEquals(120, db.plans().linksForSession(row.id).single().allocatedSeconds)
+        assertTrue(focus.extendSession(row.id, 1))
+        val changed = row.copy(revision = row.revision + 1, reflection = "已更正")
+        db.focusSessions().save(listOf(changed))
+        advance(60000)
+        focus.finish()
+        assertNull(store.current())
+        assertEquals(changed, session())
+        assertEquals(120, db.plans().linksForSession(row.id).single().allocatedSeconds)
+        assertEquals(1, reminders.size)
+    }
+
+    @Test fun activeExtensionBlocksDeletingLinkedItemOrTrackWithoutLosingExtendedTime() = runBlocking {
+        val (a, b) = pair()
+        val otherTrack = WeeklyPlan(sourceKey = "other", sourceLabel = "其他", weekStart = day, weekEnd = day, createdAt = 1)
+        val unrelated = a.copy(id = "u1", planId = otherTrack.id, code = "U-1", title = "无关项")
+        db.plans().save(listOf(otherTrack))
+        db.plans().saveItems(listOf(unrelated))
+        val plans = PlanRepository(db, gate.mutex,
+            { store.current()?.referencedPlanItemIds().orEmpty() },
+            extendingSession = { store.current()?.takeIf { it.extendingExisting }?.sessionId }) {}
+        focus.start(FocusMode.COUNTDOWN, 25, "", planItemIds = listOf(a.id, b.id))
+        advance(1500000)
+        focus.recover()
+        val base = session()
+        assertEquals(1500, base.actualSeconds)
+        assertTrue(focus.extendSession(base.id, 10))
+        advance(480000)
+        val itemError = runCatching { plans.deleteItem(a.id) }.exceptionOrNull()
+        assertTrue(itemError is IllegalStateException && itemError.message == "请先结束或重置当前续时后再删除关联任务")
+        val trackError = runCatching { plans.deletePlan(a.planId) }.exceptionOrNull()
+        assertTrue(trackError is IllegalStateException && trackError.message == "请先结束或重置当前续时后再删除关联任务")
+        plans.deleteItem(unrelated.id)
+        assertNull(db.plans().item(unrelated.id))
+        assertNotNull(db.plans().item(a.id))
+        assertNotNull(db.plans().plan(a.planId))
+        focus.recover()
+        assertNotNull(store.current())
+        advance(120000)
+        focus.recover()
+        assertNull(store.current())
+        assertEquals(2100, session().actualSeconds)
+        assertEquals(2100, db.plans().linksForSession(base.id).sumOf { it.allocatedSeconds })
     }
 }
