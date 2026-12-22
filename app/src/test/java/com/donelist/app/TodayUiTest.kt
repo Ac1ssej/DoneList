@@ -294,8 +294,9 @@ class TodayUiTest {
         onNodeWithText("成长").performClick()
         waitFor("行动力")
         onNode(hasScrollToIndexAction()).performScrollToNode(hasText("成长地图"))
-        onNodeWithText("耐力运动").performClick()
-        onNodeWithText("约 0 小时耐力训练").assertExists()
+        onNodeWithText("累计投入").assertExists()
+        onNodeWithText("0 分钟").assertExists()
+        onNodeWithText("耐力运动").assertDoesNotExist()
         val list = onNode(hasScrollToIndexAction())
         val date = "$past，行动力 85"
         list.performScrollToNode(hasContentDescription(date))

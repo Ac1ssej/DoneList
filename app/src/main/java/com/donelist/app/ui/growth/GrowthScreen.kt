@@ -99,17 +99,16 @@ private fun RowScope.Metric(label: String, value: String, shield: Boolean = fals
 
 @Composable
 private fun Metaphors(stats: AchievementMetaphors) {
-    var view by remember { mutableIntStateOf(0) }
     Panel {
-        Text("时间的刻度", style = type.titleMedium)
-        Segments(listOf("科研学习", "人文阅读", "耐力运动"), view) { view = it }
+        Text("累计投入", style = type.titleMedium)
         with(stats) {
-            Text(when (view) {
-                0 -> "约 $studyPeriods 节 45 分钟的课"
-                1 -> "约 $readingSessions 次半小时阅读"
-                else -> "约 $enduranceHours 小时耐力训练"
-            }, style = type.titleLarge, color = palette.primary)
-            Text("专注 $focusMinutes 分钟  ·  完成 $doneCount 件  ·  复盘 $reflections 次", style = type.bodyMedium)
+            val duration = when {
+                focusMinutes < 60 -> "$focusMinutes 分钟"
+                focusMinutes % 60 == 0L -> "${focusMinutes / 60} 小时"
+                else -> "${focusMinutes / 60} 小时 ${focusMinutes % 60} 分钟"
+            }
+            Text(duration, style = type.titleLarge, color = palette.primary)
+            Text("完成 $doneCount 件  ·  复盘 $reflections 次", style = type.bodyMedium)
             topTagMinutes.forEach { (tag, minutes) ->
                 Row {
                     Text(tag, Modifier.weight(1f), color = palette.onSurfaceVariant)

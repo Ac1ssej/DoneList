@@ -22,8 +22,8 @@ android {
         applicationId = "com.donelist.app"
         minSdk = 29
         targetSdk = 34
-        versionCode = 5
-        versionName = "3.0.0"
+        versionCode = 6
+        versionName = "3.0.1"
     }
     buildTypes {
         debug { applicationIdSuffix = ".debug" }
