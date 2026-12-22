@@ -1,400 +1,248 @@
-# DoneList v2.2 详细技术与产品设计文档（DESIGN.md）
+# DoneList v3.0 详细技术与产品设计文档（DESIGN.md）
 
-> **版本与状态**：`v2.2.0`（`versionCode = 4`）**已定稿**（已完整整合程序员 Astra high 只读审核全部 7 项 🔴 阻塞性风险、8 项 🟠 重要细节与 5 项 🟡 建议）  
-> **演进基线**：基于已发布的 `v2.1.0`（commit `56b3dfb`）增量升级；**强制保障 `v1.0.0`、`v2.0.0`、`v2.1.0` 本地数据库及 JSON 备份 100% 无损继承**。  
-> **开发基线约束**：本文档为 v2.2 编码、分阶段验收与双路全局验收的唯一基线；严禁擅自扩充未约定功能或引入多余抽象。
-
----
-
-## 1. v2.2 产品升级范围与严格边界
-
-### 1.1 已确认的升级清单
-1. **统一「已完成 / 未完成」状态与减噪管理**：
-   - 合并「外部已完成」与「内部已完成」为统一完成态（UI、速记行、战报全面去除“外部”字样）；
-   - 导入页新增持久化开关 **`不导入已完成任务`**（仅跳过本地尚不存在的新增已完成项，绝不误删/误归档本地已追踪项）；
-   - 重导已有轨道时，**单向保留本地已勾选的「已完成」状态**，避免外部旧文件冲回未完成；
-   - 蓝图任务卡左侧增加轻圆圈一键勾选（隐藏态下带 `撤销` Snackbar）；专注后心得整理卡支持一键勾选本次挂靠的未完成项；
-   - 蓝图页筛选栏增加持久化切换 **`隐藏已完成 (N)` / `显示已完成 (N)`**，保留顶部统计与底部展开入口，兼顾清爽界面与成就感。
-2. **轨道与分组一键折叠**：
-   - 蓝图页每个轨道头整行可点击折叠/展开（折叠态显示精简完成数与累计小时数），多轨（`>= 2`）时顶部提供「全部折叠 / 全部展开」；
-   - 轨道内科目/专题分组头同步支持点击折叠/展开；周标题点击可一键回到本周。
-3. **清理手建任务的机器码编号（`M-mxwtsoby42d8`）**：
-   - 手动任务「短编号」改为选填；留空则内部生成隐藏唯一键，UI 与导出仅展示纯净标题；
-   - 数据层统一按正则 **`^M-[a-z0-9]{10,}$`** 识别机器码并自动隐藏（不误伤 `M-ABC-2026` 等人工编号），编辑页支持自定义修改短编号（对导入轨附一行提示说明改号会影响旧文件匹配）。
-4. **一段专注支持多计划项挂靠（最多 5 项）+ 总量严格守恒 + 精准时间分配**：
-   - 新增多对多关联表 `focus_plan_links`，任意有链接专注严格满足 `Σ allocated_seconds == session.actual_seconds`（本周总专注按 `session_id` 去重绝不双算，单段防刷分上限 `48.0` 保持不变）；
-   - **保护等级序**：**`MANUAL > CHECKPOINT > AI > WEIGHTED`**（高保护等级不被低等级异步覆写）：
-     1. **手动微调锁定（`MANUAL`）**：专注卡片可展开 `±5m` 微调并锁定；
-     2. **运行中一键切任务打点（`CHECKPOINT`）**：计时不停，轻点「切任务」记录真实精确秒数，并可选顺手标记上一项完成；未归属前缀单独按预估比例分摊，绝不误归给新切换项；
-     3. **写心得后 AI 语义校准（`AI`）**：在线 DeepSeek / 离线解析识别心得时间与主次比例，每条提取 `DoneRecord` 精准归属到各自对应计划项并只继承该项子步骤；
-     4. **默认零操作分摊（`WEIGHTED`）**：按各项剩余预估时长比例以最大余数法自动分摊。
-   - **倒计时「心流续时 +10m / +15m」**：倒计时到期落盘后，在心得整理卡开放无缝续时，复用同一 `sessionId`、保留原链接基线与来源，仅对新增秒数执行本轮分配；事务条件更新保证崩溃重放幂等，续时中途重置不丢失原专注。
-5. **熬夜模式（自定义日切时间 `00:00 / 01:00 / 02:00 / 03:00 / 04:00`）**：
-   - 全应用统一使用 `LogicalDay` 逻辑日函数（今日页、顶栏熬夜提示、微件与后台切日刷新、实时专注、补录专注、随手记、解锁地标快照、蓝图周视图、护盾与自动备份）；
-   - 数据库保留真实物理 Unix 时间戳，`ORDER BY started_at ASC` 天然正序；跨日时段统一标注 `前日 ` / `次日 ` 前缀；修改日切时间**绝不回溯改写历史 `dateKey` 与历史得分**。
-6. **「此刻精力帮我选」**：
-   - 蓝图页新增 `帮我选` 轻面板：选择此刻精力（`清醒攻坚 / 平稳推进 / 疲惫收尾`，熬夜窗口自动预选疲惫收尾）与可选可用时长，按确定性评分推荐 1～3 项本周未完成任务（疲惫态严格过滤高脑力项，允许返回空推荐）。
-7. **「本周战果画卷」**：
-   - 蓝图页提供本地渲染的「本周战果」总览面板（完成项数、按轨道着色的专注时间占比条、周均行动力与周内动量峰值、本周最硬核突破 Top 1、已完成清单节选），支持 `IS_PENDING` 原子保存高清 PNG 长图至相册（API 29+ 零存储权限弹窗），并保留文字战报一键复制。
-8. **4 项 V2.1 源码隐患同步修复**：
-   - 修复 `Editors.kt` 随手记在熬夜窗口拼错时间戳为 24 小时前的问题，并为随手记补上可选计划项挂靠与 `plan_match_locked` 防 AI 覆盖保护；
-   - 修复 `FocusScreen.kt` 二次从蓝图点「去专注」更换任务时 `prefill` 不刷新的滞留问题；
-   - 「今日」页 `RecordCard` 补显关联蓝图任务标签；
-   - 同步更新 `app/src/main/assets/plan-prompt.txt` 伴生提示词。
-
-### 1.2 明确不做的范围与工具链基线
-- 严禁私自扩增未约定功能（不做战报估时校准倍率、不做未完顺延下周、不做考前扫雷本）；
-- 不新增任何第三方依赖库，维持 `compileSdk = 34`, `targetSdk = 34`, `minSdk = 29`, JDK 21 / `JvmTarget.JVM_17`, Room `2.7.0`, Compose BOM `2025.01.01`, `com.donelist.app` 与固定发布签名证书；
-- `app/build.gradle.kts` 升级为 `versionCode = 4`、`versionName = "2.2.0"`。
+> - **版本与状态**：`v3.0.0`（`versionCode = 5`）**已定稿**（已完整整合程序员 Astra high 只读审核全部 6 项 🔴 阻塞性风险、9 项 🟠 重要细节与 4 项 🟡 建议）
+> - **演进基线**：基于已发布的 `v2.2.0`（Tag `v2.2.0` / commit `d67e6b0`）重大体验、算法与动效升级；**强制保障 `v1.0.0`、`v2.0.0`、`v2.1.0`、`v2.2.0` 本地数据库及 JSON 备份 100% 无损继承**。
+> - **开发基线约束**：本文档提交至 `master` 后为 v3.0 编码、分阶段验收与双路全局验收的唯一基线；严禁擅自扩充未约定功能或引入多余抽象。
 
 ---
 
-## 2. 数据库演进与迁移（Room `v3 → v4` + DataStore）
+## 1. v3.0 产品升级总览与基线边界
 
-### 2.1 迁移铁律
-- `DoneListDatabase` 升级为 **`version = 4`**, `exportSchema = true`（保留 `1.json`、`2.json`、`3.json`，导出 `4.json` 纳入 Git）；
-- 严禁使用 `fallbackToDestructiveMigration()`；`AppContainer` 注册 `.addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)`；
-- 延续无 SQLite `FOREIGN KEY` 约束风格，由仓储事务与 `BackupValidator` 严格保障引用完整性。
+### 1.1 八大核心升级
+1. **全新「能量主轴」行动力模型（`SCORE_RULES_VERSION = 3`）**：
+   - 彻底解决 v2「专注基础分 2 小时撞天花板（2h50m=37 vs 4.5h=41 仅差 4 分）」与「死磕大任务不如拆小任务」的失真；
+   - **彻底不依赖预估时长（`estimatedMinutes`）**：以 **真实有效专注分钟 × 单段效率 × 柔和压缩难度（`[0.80, 1.45]`）** 为主干（~80%），单段成果最高档位与独立随手记（全天 90m 软上限）为温和辅翼（~20%）；纯 `WEIGHTED` 多挂靠采用无权算术均难度，确保修改 `estimatedMinutes` 对行动力分 **零影响**；
+   - 新增设置页可选按钮 **「按 v3 重算历史行动力」**（持共享锁检查无在途专注与分析 → 写独立轮换紧急快照 `pre_recalc_*.json` → 单事务仅重算历史统计列与 `task_raw_score`，完整保留 `updated_at`、手写总结、护盾日志与已解锁地标）。
+2. **回顾页 / 今日总结统一 4 段固定模板（新生成的非空 AI 总结在线 + 离线 100% 对齐）**：
+   - 严格输出 `【今日总览】→【专注脉络】→【成果与进展】→【简评】` 4 段；首行总专注时长由本地用 `Long` 秒数精确计算并强制校验，在线格式跑偏时自动重试一次（总超时 60s 内）并兜底离线同模板。
+3. **挂靠选择弹窗升级（默认屏蔽已完成 + 快速筛选）**：
+   - 待挂靠列表默认仅展示未完成（`PENDING`）项，底部提供 `显示已完成项 (N)` 开关；顶部新增 **关键词搜索 + 轨道胶囊 + 分组胶囊**；确认提交始终从完整有效目录解析 `chosen`（筛选不丢已选项）。
+4. **重做「运行中切任务」与双入口「拖动调整分配时间」**：
+   - 预选 `1..5` 项开始专注时默认首项为当前段；运行中直接以横向胶囊一键切换预选挂靠项（右侧放 `＋ 追加`）；点击其他任务胶囊弹迷你确认框（`仅切换` / `标完成并切换`）；全程未切换过则平滑回落智能分摊，绝不把全段错归首项；
+   - **专注结束后心得整理卡（`ReflectionPrompt`）与历史专注编辑卡（`FocusCard`）双入口直出整数秒滑块 + `±5m / ±1m` 微调**，心得卡采用**单锁单事务原子组合提交**。
+5. **彻底修好「自动匹配」并透明化**：
+   - 自动候选查询 `PlanDao.candidates` 聚焦未完成项（不破坏已绑定项查询；单挂靠未锁定旧项在重分析时保留在候选中防误解绑）；离线扫描完整心得与标签，分层纳入 `group` 与 `substeps` 关键词（全文仅用于归属匹配，成果/子步骤证据仍严格过滤否定与未来计划）；UI 明确展示机制与未命中提示。
+6. **精简快捷标签池**：
+   - 彻底移除 `plan_items` 与 `habits` 灌水，`TagHistoryDao.recent()` 仅查用户真实使用过的 `focus_sessions.tag` 与 `done_records.tag`；空输入时仅显**最近 2 个标签胶囊**，键入字符时全量历史过滤展示最多 5 个。
+7. **蓝图页极简高密度瘦身（一屏看 7～9 条）**：
+   - 顶部压成紧凑 3 行（周切换+4 图标、极简汇总+隐藏已完成、轨道胶囊+精力筛选图标）；轨道头压成 1 行（背景收进 `ⓘ`）；保持 `LazyColumn` 独立任务 Item Key（用首尾圆角 + 连续底色 + `0.5dp` 细线构成视觉统一白卡，保留逐项懒加载与 `animateItem()`），每项紧凑 2 行（~64dp）。
+8. **V3.0 原生高刷请求 + 120Hz 物理动效 + Tab 状态保持 + Release R8 优化**：
+   - `MainActivity` 显式区分 API 30+ / API 29 请求同物理分辨率最高刷新率 `Display.Mode`；
+   - `ui/theme/Motion.kt` 统一弹簧曲线、方向感知 Tab 切换、`saveState/restoreState` 状态保持（一次性事件解决 `prefill`/`QUICK_ADD` 冲突）、`Modifier.animateItem()` 与勾选微弹；
+   - Release 开启 `isMinifyEnabled = true` + `isShrinkResources = true` 与精准 `proguard-rules.pro`（含 R8 产物与序列化/Room/Glance/枚举防裁剪核验）。
 
-### 2.2 `MIGRATION_3_4` 精确 SQL 与 Entity 契约
-
-#### 1. 新增枚举（`domain/model/Types.kt`）
-```kotlin
-@Serializable enum class AllocationSource { WEIGHTED, AI, CHECKPOINT, MANUAL }
-```
-> 枚举声明序即保护等级序（`ordinal` 越高保护等级越高：`MANUAL > CHECKPOINT > AI > WEIGHTED`）。
-
-#### 2. 新增表 10：`focus_plan_links`
-```sql
-CREATE TABLE IF NOT EXISTS focus_plan_links (
-    session_id TEXT NOT NULL,
-    plan_item_id TEXT NOT NULL,
-    allocated_seconds INTEGER NOT NULL,
-    matched_substeps_json TEXT NOT NULL DEFAULT '[]',
-    allocation_source TEXT NOT NULL DEFAULT 'WEIGHTED',
-    sort_order INTEGER NOT NULL DEFAULT 0,
-    PRIMARY KEY (session_id, plan_item_id)
-);
-CREATE INDEX IF NOT EXISTS idx_focus_plan_links_item ON focus_plan_links(plan_item_id);
-```
-Entity 注解契约：
-```kotlin
-@Serializable
-@Entity(
-    tableName = "focus_plan_links",
-    primaryKeys = ["session_id", "plan_item_id"],
-    indices = [Index("plan_item_id", name = "idx_focus_plan_links_item")]
-)
-data class FocusPlanLink(
-    @ColumnInfo(name = "session_id") val sessionId: String,
-    @ColumnInfo(name = "plan_item_id") val planItemId: String,
-    @ColumnInfo(name = "allocated_seconds") val allocatedSeconds: Int,
-    @ColumnInfo(name = "matched_substeps_json", defaultValue = "'[]'") val matchedSubstepsJson: String = "[]",
-    @ColumnInfo(name = "allocation_source", defaultValue = "'WEIGHTED'") val allocationSource: AllocationSource = AllocationSource.WEIGHTED,
-    @ColumnInfo(name = "sort_order", defaultValue = "0") val sortOrder: Int = 0
-)
-```
-
-#### 3. `done_records` 新增列（随手记显式挂靠防 AI 覆盖保护）
-| 列名 | SQL 定义与默认值 | `@ColumnInfo(defaultValue)` | 语义 |
-| :--- | :--- | :--- | :--- |
-| `plan_match_locked` | `INTEGER NOT NULL DEFAULT 0` | `"0"` | 独立随手记显式挂靠或显式选择“不挂靠”后置 `1`，阻止异步 AI/重评覆盖 |
-
-```sql
-ALTER TABLE done_records ADD COLUMN plan_match_locked INTEGER NOT NULL DEFAULT 0;
-```
-
-#### 4. 存量单挂靠数据无损回填 SQL
-```sql
-INSERT OR IGNORE INTO focus_plan_links (
-    session_id, plan_item_id, allocated_seconds, matched_substeps_json, allocation_source, sort_order
-)
-SELECT id, plan_item_id, actual_seconds, matched_substeps_json, 'WEIGHTED', 0
-FROM focus_sessions
-WHERE plan_item_id IS NOT NULL;
-```
-- **镜像一致性不变量（从 M1 起全路径强制维护！）**：
-  - `focus_plan_links` 为专注↔计划关联及耗时分摊的**唯一真相来源**（每段专注 `0..5` 行；有链接时使用 `Long` 累加满足 `sum(allocated_seconds) == session.actual_seconds` 且每项 `allocated_seconds >= 0`）；
-  - 每次写入/变更某 `session` 的链接集合时，在同一 Room 事务内同步维护 `focus_sessions.plan_item_id`（取 `minWith(compareBy(sortOrder, planItemId))` 的主项，空集合置 `NULL`）及 `focus_sessions.matched_substeps_json`（按链接 `sort_order, plan_item_id` 顺序去重并集）；
-  - `plan_items` 既有列 `external_status` 保持列名不变，业务与界面统一按「已完成 / 未完成」语义呈现；
-  - `MIGRATION_3_4` **绝不修改**任何历史 `daily_summaries` 得分、效率或 `score_rules_version`。
-
-### 2.3 DataStore 扩展（100% 向后兼容旧 JSON）
-1. **`UserPreferences`** 新增带默认值字段（`ignoreUnknownKeys = true`）：
-   - `val dayCutoffHour: Int = 0`（范围 `0..4`，`0` 为标准零点，`1..4` 为次日凌晨对应整点）
-   - `val hideCompletedBlueprint: Boolean = false`
-   - `val skipCompletedOnImport: Boolean = false`
-2. **`ActiveFocus`** 新增带默认值字段：
-   - `@Serializable data class FocusCheckpoint(val planItemId: String, val seconds: Int)`
-   - `val planItemIds: List<String> = emptyList()`
-   - `val currentSegmentItemId: String? = null`
-   - `val currentSegmentStartElapsedSec: Int = 0`
-   - `val checkpoints: List<FocusCheckpoint> = emptyList()`
-   - `val switchedInSession: Boolean = false`（仅由 `switchCheckpoint` 置 `true`，严禁靠链接数量推断打点来源）
-   - `val extendingExisting: Boolean = false`
-   - `val baseActualSeconds: Int = 0`（续时前已提交基线秒数）
-   - `val baseRevision: Long = 0`（续时前已提交基线修订号）
-   - `val baseLinks: List<FocusPlanLink> = emptyList()`（续时前原链接秒数与 `allocationSource` 快照）
-   - **旧版单项会话升级兼容**：`ActiveFocusStore` 读取 JSON 后若检测到 `planItemId != null && planItemIds.isEmpty()`，自动补全 `planItemIds = listOf(planItemId)`, `currentSegmentItemId = planItemId`, `currentSegmentStartElapsedSec = 0`，确保升级后的首次切任务不丢失升级前计时！
-   - **`ActiveFocus.referencedPlanItemIds()`**：统一返回 `(planItemIds + listOfNotNull(planItemId, currentSegmentItemId) + checkpoints.map { it.planItemId } + baseLinks.map { it.planItemId }).toSet()`，作为 `AppContainer` 传给 `PlanRepository` 的 `activeItems` 集合！
+### 1.2 版本、分支与工具链基线
+- `app/build.gradle.kts` 升级为 `versionCode = 5`、`versionName = "3.0.0"`，沿用 `com.donelist.app`（Debug `com.donelist.app.debug`）与固定发布签名证书（`E:\.donelist-signing\donelist-release.jks`），`android:allowBackup="false"`；
+- 主分支统一以当前仓库实际分支 **`master`** 为准；开发在独立 Git Worktree 推进（M3 验证未签名 R8 Release 构建，阶段 4 合并 `master` 后执行固定证书签名、验签及与 `v2.2.0` 证书一致性校验）；
+- 维持 `compileSdk = 34`, `targetSdk = 34`, `minSdk = 29`, JDK 21 / `JvmTarget.JVM_17`, Room `2.7.0`, Compose BOM `2025.01.01`, Navigation `2.8.5`（**不新增第三方依赖**）；
+- **Room 数据库保持 `version = 4`**（复用全部 10 张表与 `MIGRATION_1_2 / MIGRATION_2_3 / MIGRATION_3_4`，保留 `1.json ~ 4.json`）。
 
 ---
 
-## 3. 核心业务引擎设计
+## 2. 行动力算法 v3.0（`SCORE_RULES_VERSION = 3`）精确规格
 
-### 3.1 熬夜模式：`LogicalDay`（全应用唯一逻辑日真相）
-新增纯函数工具 `domain/engine/LogicalDay.kt`：
-- `of(instant: Instant, cutoffHour: Int, zone: ZoneId = ZoneId.systemDefault()): LocalDate`：
-  `instant.atZone(zone).minusHours(cutoffHour.coerceIn(0, 4).toLong()).toLocalDate()`
-- `today(cutoffHour: Int, clock: Clock = Clock.systemDefaultZone()): LocalDate`
-- `isLateNight(instant: Instant, cutoffHour: Int, zone: ZoneId = ZoneId.systemDefault()): Boolean`：
-  `cutoffHour > 0 && instant.atZone(zone).hour < cutoffHour`
-- `nextTransitionDelayMs(cutoffHour: Int, clock: Clock = Clock.systemDefaultZone()): Long`：
-  计算距离下一次**午夜 `00:00` 或日切点 `cutoffHour:00`**（取更早者，含 500ms 缓冲）的毫秒数，保证午夜及时亮起「熬夜中」标识、日切点准时切换 `today`！
-- `resolveManualWindow(logicalDate: LocalDate, startTime: LocalTime, endTime: LocalTime, cutoffHour: Int, zone: ZoneId = ZoneId.systemDefault()): Pair<ZonedDateTime, ZonedDateTime>`（UI 与 `FocusRepository.addManualSession` 唯一共用！）：
-  - 若 `cutoffHour > 0 && endTime.hour < cutoffHour` → `actualEndDate = logicalDate.plusDays(1)`；否则 `actualEndDate = logicalDate`；
-  - `actualStartDate = if (endTime < startTime) actualEndDate.minusDays(1) else actualEndDate`；
-  - 返回 `actualStartDate.atTime(startTime).atZone(zone)` 与 `actualEndDate.atTime(endTime).atZone(zone)`。
-- `formatTimeRange(dateKey: String, startedAt: Long, endedAt: Long, zone: ZoneId = ZoneId.systemDefault()): String` & `formatInstantTime(dateKey: String, epochMs: Long, zone: ZoneId = ZoneId.systemDefault()): String`：
-  - 将时间戳所在自然日与 `LocalDate.parse(dateKey)` 比较：`+1` 天加前缀 `次日 `、`-1` 天加前缀 `前日 `（例如零点日切下补录 `23:30–00:45` 记入次日时展示 `前日 23:30–00:45`；熬夜模式凌晨 `00:15–01:20` 记入前日时展示 `次日 00:15–01:20`），起止同为 `次日` 时不重复前缀（`次日 00:15–01:20`）。
-- **全链路接入点（零遗漏）**：
-  1. `MainActivity`、`DoneListApp`（响应偏好变更、系统时间/时区/日期广播、前台恢复及 `nextTransitionDelayMs` 定时）、`DoneListWidget`、`AppContainer.refreshWidget()`；
-  2. **App 关闭后的微件切日刷新**：在 `AppContainer` 中复用轻量 `AlarmManager` 闹钟 + `DayCutoffReceiver`（声明在 `AndroidManifest.xml`，接收后调用 `container.refreshWidget()` 并重排下一次日切闹钟；允许非精确闹钟在系统 Doze 下数分钟延迟，零后台耗电、零新增依赖）；
-  3. `FocusRepository.change`：`dateKey = LogicalDay.of(Instant.ofEpochMilli(end), cutoffHour()).toString()`；
-  4. `FocusRepository.addManualSession` & `ManualSessionSheet`：共用 `LogicalDay.resolveManualWindow`，校验 `endDate <= LogicalDay.today(cutoffHour)`、`start >= 0 && end <= now && end - start in 60_000L..28_800_000L`；
-  5. `Editors.kt` 随手记：若 `day == logicalToday.toString()` → `completedAt = System.currentTimeMillis()`；若补记历史日 → 使用 `LocalDate.parse(day).atTime(12, 0)`（不超过 `now`）；
-  6. `DoneRepository.unlockLandmark()`：改用 `LogicalDay.today(cutoffHour)`；
-  7. `BackupRepository`：自动快照名及 `StreakEngine.calculate` 使用 `LogicalDay.today(cutoffHour, clock)`；**导入 `importJson` 重建护盾时必须显式传入即将恢复的 `data.preferences.dayCutoffHour`**（而非读取恢复前的旧偏好）；
-  8. **修改日切时间绝不回溯改写任何历史 `dateKey` 与 `daily_summaries`**。
+### 2.1 配置常量与单条分公式（`ActionScoreConfig.kt` & `ActionScoreEngine.kt`）
+- `SCORE_RULES_VERSION = 3`
+- 柔和难度压缩函数（将原始难度 $d \in [0.6, 2.0]$ 柔和压缩至 `[0.80, 1.45]`）：
+  $$D(d) = \text{clamp}\big(1.0 + 0.45 \cdot (\text{clamp}(d,\; 0.6,\; 2.0) - 1.0),\; 0.80,\; 1.45\big)$$
+- 单段专注成果最高档位等效分钟加分（每段仅取最高档 1 次，同段内拆成 1～3 条同难度同最高档得分完全一致）：
+  - `EXPLORE = 5.0`、`HALFWAY = 10.0`、`KEY_NODE = 16.0`、`BREAKTHROUGH = 24.0`
+- 独立随手记（`sourceFocusId == null`）单条/分组等效分钟基数：
+  - `MILESTONE`：`EXPLORE = 12.0`、`HALFWAY = 20.0`、`KEY_NODE = 28.0`、`BREAKTHROUGH = 36.0`，乘 $D(d)$（最大 `36 × 1.45 = 52.2 <= 66.0`）；
+  - 历史 `QUANTIFIABLE / DURATION`：保留按 `(dateKey, habitId, recordMode)` 合并比例的饱和曲线 `quantMultiplier` × `20.0` × $D(d)$（最大 `47.85 <= 66.0`）；
+  - 全天独立随手记总和经**一次**软饱和上限：`V3_STANDALONE_CAP = 90.0`（$-90 \cdot \text{expm1}(-S_{\text{raw}} / 90)$）。
+- 每日总等效分钟 → `0..100` 平滑映射（`V3_DAILY_TAU_MINUTES = 260.0`）：
+  $$\text{actionScore} = \text{round}\!\Big(100 \cdot -\text{expm1}(-M_{\text{total}} / 260.0)\Big).\text{coerceIn}(0, 100)$$
+- `DoneRecord.taskRawScore` 继续存单条未聚合贡献值（`0.0..66.0`，兼容 v1/v2/v3）；`TodayScreen` `RecordCard` 对记录展示精简阶段与难度标签（如 `关键节点 · 难度 1.35`）而不以易误导对账的 `+52.2` 与日总分混淆；`HistoryStats.trend(habitId, today)` 直接汇总该习惯 `done_records` 的分组/单条 `taskScore` 贡献（不以空专注列表导致关联成果归零）。
 
-### 3.2 多计划项分摊引擎：`AllocationEngine`
-新增纯函数引擎 `domain/engine/AllocationEngine.kt`：
-- **防溢出最大余数法整数分配** `distribute(totalSeconds: Int, weights: List<Double>): List<Int>`：
-  - 先取所有有限正权重的最大值 `maxW` 做缩放归一 `w / maxW`（复用 `ActionScoreEngine` 同款防大浮点求和溢出写法），若无有效正权重则退化为等权；
-  - 保证全部输出 `>= 0` 且 `sum == totalSeconds`（余数按小数部分降序、同余按索引升序补足，完全确定幂等）。
-- **默认剩余预估时长加权** `weightedByRemaining(totalSeconds: Int, items: List<PlanItem>, focusedSeconds: Map<String, Long>): List<Int>`：
-  - 每项权重 `w_i = max(300.0, (item.estimatedMinutes * 60L - (focusedSeconds[item.id] ?: 0L)).toDouble())`；若全部已超预算，直接按 `estimatedMinutes.toDouble()` 加权。
-- **运行中精确切任务结算（解决前缀误分配与死锁！）**：
-  - `FocusRepository.start(..., planItemIds: List<String> = emptyList(), planMatchLocked: Boolean = false)`（去重上限 5 项）：
-    - `planItemIds.size == 1` → 初始化 `currentSegmentItemId = planItemIds.first()`, `currentSegmentStartElapsedSec = 0`；
-    - `planItemIds.size >= 2` → 初始化 `currentSegmentItemId = null`, `currentSegmentStartElapsedSec = 0`（等待自然结束走 `WEIGHTED → AI`，或用户主动点切任务进入打点）。
-  - `FocusRepository.switchCheckpoint(nextPlanItemId: String, markPreviousDone: Boolean = false): Boolean`：
-    - 持共享 `mutex.withLock`：
-      1. 读取 `timer = store.current()`，必须为 `Phase.FOCUS`；先检查是否已到期（`plannedSeconds > 0 && elapsedSec >= plannedSeconds`），若已到期直接交由结算逻辑结束计时并返回 `false`；
-      2. 若 `nextPlanItemId == timer.currentSegmentItemId` 直接返回 `false`；
-      3. 校验 `db.plans().item(nextPlanItemId)?.isArchived == false`；校验合并去重后的总任务数 `<= 5`（超过返回错误提示）；
-      4. 计算 `elapsedSec = (timer.elapsedMs(now) / 1000).toInt()`（暂停态下 `elapsedMs` 冻结，不额外累加秒数），计算 `delta = (elapsedSec - timer.currentSegmentStartElapsedSec).coerceAtLeast(0)`；
-      5. 若 `timer.currentSegmentItemId != null && delta > 0`，将 `(previousId, delta)` 累加合并进 `checkpoints`；
-      6. 更新 `ActiveFocus`：`currentSegmentItemId = nextPlanItemId`, `currentSegmentStartElapsedSec = elapsedSec`, `planItemIds = (timer.planItemIds + nextPlanItemId).distinct()`, `planMatchLocked = true`, `switchedInSession = true`，**先持久化 `store.save(updated)`**；
-      7. 若 `markPreviousDone && previousId != null`：**严禁调用会重入 `mutex` 的 `PlanRepository.markDone()`！** 在同锁内直接调用幂等 DAO `db.plans().markDone(previousId, now.wall)`（若该步失败不影响已切换成功的计时，仅记录/返回提示），成功后触发 `onDataChanged()`。
-  - **结算算法 `AllocationEngine.settleTimer(...)`（纯函数，易于完备单测！）**：
-    - 输入：`totalSeconds`（本轮待分配秒数：普通专注为 `actualSeconds`，续时为 `addedSeconds`）、`validIds`（过滤计时期间已被删除的项）、`rawCheckpoints`（含闭环后的末段）、`switchedInSession`、`itemsById`、`focusedSeconds`；
-    - 过滤 `rawCheckpoints` 只保留 `planItemId in validIds` 并按 `planItemId` 聚合秒数 `cp[id]`；
-    - 计算精确打点总秒数 `cpSum = cp.values.sum().coerceAtMost(totalSeconds)` 与 **未归属余量** `unassigned = (totalSeconds - cpSum).coerceAtLeast(0)`（覆盖预选多项后的未指定前缀、或某打点项被删后空出的秒数）；
-    - 若 `cpSum > totalSeconds`（极端系统时钟回跳边界），按 `cp` 比例 `distribute(totalSeconds, ...)`；
-    - 否则：每项保留精确 `cp[id]`，**仅把 `unassigned` 单独按 `weightedByRemaining` 分摊给全部 `validIds`**，各项最终秒数 = `cp[id] + unassignedShare[id]`（总和严格等于 `totalSeconds`，绝不会把 40 分钟未指定前缀误归给后切换的 10 分钟项 B！）；
-    - `allocationSource`：当 `switchedInSession && cpSum > 0` 且某项获得真实打点时标记 `CHECKPOINT`（全段纯打点为 `CHECKPOINT`；若无打点则 `WEIGHTED`）。
-- **手动微调锁定（并发防旧覆盖）**：
-  - `FocusRepository.updateAllocations(sessionId: String, expectedRevision: Long, allocations: Map<String, Int>): Boolean`：
-    - 持 `mutex`；若该 `sessionId` 正处于 `extendingExisting` 活跃续时则拒绝；
-    - 事务内校验 `current.revision == expectedRevision`、键集与当前链接完全一致、全值 `>= 0` 且 `Long` 总和 `== current.actualSeconds.toLong()`；
-    - 更新 `focus_plan_links` 全部置 `allocation_source = MANUAL`，递增 `session.revision + 1`、`updatedAt`，收敛遗留 `PENDING → DONE`；同步镜像列；触发 `onDataChanged()`（不改历史分）。
-- **多选重绑**：
-  - `FocusRepository.bindPlanItems(sessionId: String, planItemIds: List<String>): Boolean`（空列表 = 显式不挂靠，上限 5 项去重）：
-    - 持 `mutex`；若该 `sessionId` 正处于 `extendingExisting` 活跃续时则拒绝；
-    - 事务内校验全部 ID 存在且未归档；按 `weightedByRemaining` 生成新 `focus_plan_links`（空列表则清空链接）；
-    - 更新 `focus_sessions.plan_item_id = firstOrNull()`, `matched_substeps_json = "[]"`, `plan_match_locked = true`, `revision + 1`, `updatedAt`, 收敛 `PENDING → DONE`；
-    - 同步清理未手编提取子项（`source_focus_id = sessionId AND is_ai_extracted = 1 AND user_edited = 0`）中已不在新集合内的 `plan_item_id`（归一至新主项或 `NULL`）；
-    - 触发总结刷新与 `onDataChanged()`（不改历史分）。
+### 2.2 统一日统计与难度解析入口（彻底消除分叉！）
+在数据层抽取**唯一公共难度解析与日重算函数**，供普通写入、`FocusRepository`、`PlanRepository`、`DoneRepository.recalculateAllHistory` 与 `BackupRepository.restoreStatsAndShields` **全部共用**：
+1. `db.sessionDifficulties(sessions: List<FocusSession>): Map<String, Double>`：
+   - 对每段专注查其 `focus_plan_links` 与关联 `plan_items`：
+     - **纯 `WEIGHTED` 多挂靠严格消除估时影响**：若该专注所有链接均为 `AllocationSource.WEIGHTED`（由 `estimatedMinutes` 推算），取所有链接 `difficultyAnchor` 的**无权算术平均**（使修改 `estimatedMinutes` 对得分影响严格为 **0**！）；
+     - 若存在任一真实计时或人工/AI 分配（`CHECKPOINT`、`MANUAL`、`AI`），按 `allocatedSeconds` 加权平均 `difficultyAnchor`（全 0 退化等权）。
+2. `ActionScoreEngine.calculate(records, sessions, planDifficulties: Map<String, Double> = emptyMap())`：
+   - 对每段有效专注（`duration = session.seconds() >= 60`）：
+     - 原始难度 $d_j$ 优先级：① 该段有 `sourceFocusId == session.id` 的提取成果 → 取提取成果平均 `difficultyScore`；② 否则有 `planDifficulties[session.id]` → 取蓝图难度；③ 否则 `1.0`；
+     - 有效专注等效分钟：$M_{\text{focus}, j} = \frac{\text{duration}_j}{60.0} \cdot E_j \cdot D(d_j)$；
+     - 成果突破加分：$M_{\text{bonus}, j}$ = 该段提取成果的最高 `milestoneLevel` 单档加分（无则 `0.0`）；
+   - 汇总映射至现有 `DailySummary` 列（无需迁移表结构）：
+     - `focusBaseScore = Σ M_focus,j`（有限 `>= 0`）；
+     - `taskRawTotal = Σ M_bonus,j + M_standalone_capped`（有限 `>= 0`）；
+     - `rawScore = focusBaseScore + taskRawTotal`（派生值，无须新列）；
+     - `scoreRulesVersion = 3`。
+3. **挂靠/分配变更与蓝图修改边界**：
+   - 修改 `plan_items.difficultyAnchor` 或重导蓝图 **不追溯** 改写历史已完成日得分；
+   - `FocusRepository.bindPlanItems`、`updateAllocations`、`commitReflectionPrompt` 及 `PlanRepository.remove` 变更某专注的链接或分配后，若受影响日的 `daily_summaries` 不存在或 `scoreRulesVersion >= 3`，在**同一 Room 事务内**调用统一 `db.recalculate(day)` 重算日统计（不触碰未变更的 v1/v2 历史日！）；
+   - `BackupRepository.applyData`（`MERGE_BY_UUID`）判定 `changed` 时：对本地已为 `v3` 且未落入 `pureImportedDays` 的日期，同步比对专注链接集合/分配与关联难度变化；纯导入且计数自洽的历史旧日继续完整保留原分与原 `scoreRulesVersion`！
 
-### 3.3 倒计时「心流续时 +10m / +15m」（基线冻结 + 崩溃重放幂等）
-- `FocusRepository.extendSession(sessionId: String, extraMinutes: Int): Boolean`：
-  - 校验 `extraMinutes in 1..120`；
-  - 持 `mutex`：要求 `store.current() == null`；读取 `session` 与 `links = db.plans().linksForSession(sessionId)`；
-  - 校验 `session.source == FocusSource.TIMER && session.mode == FocusMode.COUNTDOWN && session.actualSeconds + extraMinutes * 60 <= 28800`；
-  - 取 `now = clock()`，构造 `ActiveFocus`：
-    - 复用 `sessionId = session.id`, `startedAtWallMs = session.startedAt`, `pauseCount = session.pauseCount`, `resetCount = session.resetCount`, `breakAfterFocus = lastBreakAfterFocus`；
-    - **重新锚定本次计时**：`accumulatedSeconds = session.actualSeconds`, `partialMs = 0`, `anchorElapsedMs = now.elapsed`, `anchorWallMs = now.wall`, `bootCount = now.boot`, `plannedSeconds = session.actualSeconds + extraMinutes * 60`, `isRunning = true`；
-    - **冻结续时基线**：`extendingExisting = true`, `baseActualSeconds = session.actualSeconds`, `baseRevision = session.revision`, `baseLinks = links`, `planItemIds = links.map { it.planItemId }`, `checkpoints = emptyList()`, `switchedInSession = false`, `currentSegmentItemId = if (links.size == 1) links.first().planItemId else null`, `currentSegmentStartElapsedSec = session.actualSeconds`, `planMatchLocked = session.planMatchLocked`；
-  - 清空 `rating` 与 `offerBreak`，持久化 `ActiveFocus` 并调用 `onTimer(timer, true)`（启动闹钟与前台服务）。
-- **续时结算规则（事务条件更新 + 保留基线来源！）**：
-  - 到期使用 `expectedEndWallMs`，提前结束要求本轮已至少经过 `>= 1` 秒（或总秒数 `> baseActualSeconds`）；
-  - 事务内读取 `current = db.focusSessions().find(timer.sessionId)`：
-    - 若 `current == null` 或 `current.revision != timer.baseRevision || current.actualSeconds != timer.baseActualSeconds`：**视为本轮已提交（崩溃重放）或已失效**，不做任何 DB 写，外层仍清理 `ActiveFocusStore` 与计时服务！
-    - 否则：计算 `addedSeconds = (totalSeconds - timer.baseActualSeconds).coerceAtLeast(0)`；
-    - 过滤 `validBaseLinks = timer.baseLinks.filter { db.plans().item(it.planItemId) != null }`（若有旧基线项在续时期间被删，将剩余 `validBaseLinks` 重归一至 `baseActualSeconds`）；
-    - 对 `addedSeconds` 独立分摊：
-      - 若 `timer.switchedInSession || timer.currentSegmentItemId != null` → 用 `AllocationEngine.settleTimer(addedSeconds, ...)` 分配本轮增量；
-      - 若多项基线且未切任务（`currentSegmentItemId == null`）→ 按 `validBaseLinks` 既有秒数比例分摊 `addedSeconds`（绝不盲塞给最后一项！）；
-    - 按 `planItemId` 合并 `base + delta` 秒数，每项 `allocationSource` 取 `maxOf(baseSource, deltaSource)`（严格遵守 `MANUAL > CHECKPOINT > AI > WEIGHTED`！）；
-    - 更新 `FocusSession`（`actualSeconds = totalSeconds`, `plannedSeconds = maxOf(timer.plannedSeconds, totalSeconds)`, `endedAt = end`, `dateKey = newDateKey`, `pauseCount = timer.pauseCount`, `efficiencyFactor = ...`, `revision = current.revision + 1`, `extractionStatus = if (PENDING) DONE else current.extractionStatus`, `updatedAt = now.wall`）并保存链接与镜像列；
-    - 若 `oldDateKey != newDateKey`（续时跨过了日切点）：同事务将 `source_focus_id == timer.sessionId` 的**全部** `DoneRecord`（含 `userEdited == true`，保留原 `completedAt`、`difficultyLocked` 与内容）的 `dateKey` 迁移至 `newDateKey`，并重算 `oldDateKey` 与 `newDateKey` 两日统计、刷新两日总结！
-  - **续时中途 `RESET`**：取消闹钟与前台服务，仅清空 `ActiveFocusStore`（不累加 `pendingResets`），原已提交的基础专注在 Room 中完好保留！
-  - **续时期间互斥保护**：当 `store.current()?.let { it.extendingExisting && it.sessionId == id } == true` 时，拒绝针对该 `id` 的 `bindPlanItems`、`updateAllocations`、`saveReflection`、`updateIntensity`、`delete`。
-
-### 3.4 统一完成态、导入跳过已完成与干净编号（`PlanRepository` + `PlanJsonParser`）
-1. **`PlanJsonParser` 兼容升级**：
-   - 单项状态同时支持 `"status"` 与 `"externalStatus"`（若同时存在优先取 `"status"`，均省略默认 `PENDING`）；其余校验保持不变。
-2. **`PlanRepository.preview(doc, skipCompleted)` 与 `commit` 一致性**：
-   - `PlanPreview` 字段：`document`, `skipCompleted`, `original`, `oldItems`, `effectiveItems`, `skippedCompleted`, `archive`, `remove`，其中 `update`/`insert` 严格按 `effectiveItems` 计算！
-   - 过滤逻辑：
-     - `skipCompleted == false` → `effectiveItems = doc.items`, `skippedCompleted = 0`；
-     - `skipCompleted == true` → 凡 `row.externalStatus == DONE && row.code !in oldCodes` 的项跳过不纳入 `effectiveItems` 并计入 `skippedCompleted`；凡 `row.code in oldCodes` 的项（哪怕为 `DONE`）**保留进 `effectiveItems`**（只更新为 `DONE`，绝不误删/误归档！）；
-   - **单向完成态保护**：命中旧项 `prev` 时，`mergedStatus = if (prev.externalStatus == PlanItemStatus.DONE) PlanItemStatus.DONE else row.externalStatus`；
-   - **空结果轨道规则**：
-     - 新建轨道（`original == null`）且 `effectiveItems.isEmpty()` → 预览标记 `noOp = true`（“全部 N 项已完成已跳过，不创建空轨道”），`commit` 时跳过不入库；
-     - 已有轨道（`original != null`）且 `effectiveItems.isEmpty() && skippedCompleted > 0` → 若新文件所有项都是本地未见过的新增已完成项，同样标记 `noOp`（不清空已有轨道旧任务！）；
-   - `commit(batch)` 事务内以原始 `document` + 同一 `skipCompleted` 重算完整 `diff` 并比对相等，整批失败原子回滚；UI 切换 `skipCompleted` 刷新队列期间禁用「确认导入」按钮，且采用请求序号丢弃过期异步预览。
-3. **统一机器码识别与编辑 `code`**：
-   - 数据层统一扩展（供 UI、`quickLine`、`PlanReport`、`SummaryContext` 全部共用）：
-     ```kotlin
-     private val AUTO_CODE_REGEX = Regex("^M-[a-z0-9]{10,}$")
-     val PlanItem.isAutoCode: Boolean get() = AUTO_CODE_REGEX.matches(code)
-     val PlanItem.displayCode: String get() = if (isAutoCode) "" else code
-     val PlanItem.label: String get() = if (isAutoCode) title else "$code · $title"
-     ```
-   - `PlanRepository.saveItem(input)`:
-     - 新建任务：若用户填了非空短编号则 trim 校验（`1..48` 字）且校验同轨道无重复 `code`；留空则生成 `"M-" + UUID.randomUUID().toString().replace("-", "").take(12)`（正则严格匹配 `isAutoCode`）；
-     - 编辑任务：允许修改短编号（留空若原是 `isAutoCode` 则保持原 `code`，否则新生成 `isAutoCode`；填新短编号则校验同轨道无重复后更新 `code`，保留 `id`）；编辑导入轨任务时，UI 在短编号下方提示“修改导入任务的编号后，下次重导原文件将按旧编号重新建项”。
-4. **整轨 / 单项删除（一次性分组重归一，零累积误差）**：
-   - `PlanRepository.remove(items)`：收集全部待删 `itemIds` 与全部受影响 `sessionIds`；一次性删除 `focus_plan_links WHERE plan_item_id IN (:itemIds)`；
-   - 对每个受影响 `sessionId` 一次性查剩余 `focus_plan_links`：
-     - 若空 → 清空 `focus_sessions.plan_item_id = NULL, matched_substeps_json = '[]', plan_match_locked = 0`，`revision + 1`，`updated_at`，收敛 `PENDING → DONE`；
-     - 若非空 → 用 `AllocationEngine.distribute(session.actualSeconds, remaining.map { it.allocatedSeconds.toDouble() })` 一次性重归一保存，同步双镜像列、`revision + 1`、`updated_at`、收敛 `PENDING → DONE`；
-   - 同步释放 `done_records.plan_item_id = NULL`（`revision + 1`, `updated_at`）；绝不删专注或改历史分。
-5. **批量标记完成**：`PlanRepository.markDone(ids: List<String>)`（持锁事务内将非归档项置 `DONE` 并 `onDataChanged()`）；另有内部不加锁的 `PlanDao.markDone(id, now)` 供 `FocusRepository.switchCheckpoint` 在同锁内安全调用。
-
-### 3.5 AI 多挂靠校准与随手记绑定保护
-1. **专注多挂靠 AI 校准**：
-   - `FocusReflectionInput` 扩展：`val boundPlanItems: List<PlanItemPrompt> = emptyList()`（单挂靠时等于 `listOf(boundPlanItem)`，多挂靠时列出全部 `2..5` 项及各自 `version`）；
-   - `ExtractedTaskItem` 扩展：`val planItemId: String? = null`；
-   - `FocusAnalysisResult` 扩展：`val itemAllocations: Map<String, Double> = emptyMap()`、`val matchedSubstepsByItem: Map<String, List<String>> = emptyMap()`；
-   - **净化规则**：
-     - `ExtractedTaskItem.planItemId` 必须在允许的绑定/命中项集合内，否则回落主项（或 `null`）；每条生成的 `DoneRecord` **只继承它所属那一个 `planItemId` 的 `matchedSubsteps`**（不复制全部链接的并集！）；
-     - `itemAllocations` 仅保留属于 `boundPlanItems` 且有限 `> 0` 的键；在线 DeepSeek 要求输出全部挂靠项的权重，若返回缺失全部或含非法值则视为无效并保留现有分摊；
-     - 离线引擎（`OfflineAiEngine`）：逐句提取成果并分别匹配至最贴合的绑定项；若在子句中识别出显式时长（如 `(\d+)\s*(?:分钟|min|m)`、`半小时`、`(\d+(?:\.\d+)?)\s*小时`），仅当识别到的已知总时长 `< actualSeconds` 时将识别秒数赋给对应项、剩余秒数按 `weightedByRemaining` 分给其余绑定项（若子集时长已超过总时长则放弃覆盖、保留 `WEIGHTED`，绝不把整段全归给单一子集！）；
-   - **保护与防脏写**：
-     - `FocusRepository.currentPending()` 校验完整绑定 `planItemIds` 集合及各项 `updatedAt` 版本；
-     - 在 `applyAnalysis` 中：若当前专注存在任何 `AllocationSource.MANUAL` 或 `AllocationSource.CHECKPOINT` 链接，**绝不覆盖 `allocated_seconds` 与 `allocation_source`**，仅更新每项 `matched_substeps_json` 与精准归属的提取成果！仅当全为 `WEIGHTED`/`AI` 且 `itemAllocations` 有效时更新分摊并置 `AllocationSource.AI`。
-2. **独立随手记显式挂靠保护（`DoneRepository`）**：
-   - 独立随手记新增/编辑时支持可选单挂靠（或显式“不挂靠”），置 `planMatchLocked = true`；
-   - `PlanDao.inputFor(DoneRecord)`：若 `row.planMatchLocked == true`，直接传入 `boundPlanItem = row.planItemId?.let { ... }` 且 `candidatePlanItems = emptyList()`；离线初评、在线终评、`reevaluate` 与 `edit` 均尊重 `planMatchLocked`，绝不覆盖用户手选归属！
-3. **周统计与每日总结（`PlanDao`、`PlanWeek`、`RealtimeSummaryCoordinator`）**：
-   - `PlanDao.sessions(start, end)` 使用 `EXISTS (SELECT 1 FROM focus_plan_links l JOIN plan_items i ON i.id = l.plan_item_id JOIN weekly_plans p ON p.id = i.plan_id WHERE l.session_id = focus_sessions.id AND p.week_start <= :end AND p.week_end >= :start)`（补全非主挂靠跨周历史！）；
-   - `PlanDao.seconds(itemId)` 查 `SELECT coalesce(sum(allocated_seconds), 0) FROM focus_plan_links WHERE plan_item_id = :id`；
-   - `PlanWeek` 直接组合观察 `focus_plan_links`：全周总专注按 `weekFocus` 去重累加 `actualSeconds`；单轨 / 分组 / 单项累计时长全部按 `focus_plan_links.allocatedSeconds` 精确累加秒数后再换算分钟；
-   - `RealtimeSummaryCoordinator`：`timeRange` 与 `completedTime` 改用 `LogicalDay.formatTimeRange` / `LogicalDay.formatInstantTime`；多挂靠 `FocusInput` 的 `planCode`/`planTitle` 汇总所有绑定项（使用 `displayCode` / `label` 隐藏机器码）。
-
-### 3.6 创意 2：「此刻精力帮我选」（`PlanRecommendationEngine`）
-新增纯函数引擎 `domain/engine/PlanRecommendationEngine.kt`：
-- 输入：`mood: EnergyLevel`、`availableMinutes: Int?`、`items: List<PlanItem>`（仅本周未归档且 `PENDING`）、`focusedSeconds: Map<String, Long>`；
-- **严格疲惫过滤**：当 `mood == EnergyLevel.LOW` 时，**直接过滤掉所有 `energyLevel == EnergyLevel.HIGH` 的任务**（允许返回空列表，绝不向疲惫用户推高脑力硬骨头！）；
-- 确定性评分：
-  - 精力匹配：`energyLevel == mood` `+100`，相邻档 `+30`；
-  - 时长贴合（当 `availableMinutes != null`）：`remaining = max(5, estimatedMinutes - focusedMin)`，`<= available` `+40`，`<= available * 1.3` `+15`，`> available * 2` `-20`；
-  - 优先级：`MUST` `+25`、`NORMAL` `+10`、`OPTIONAL` `0`；已启动惯性：`focusedMin > 0` `+15`；
-  - 稳定排序（分降序 → `sortOrder` → `id`），取前 `1..3` 项并返回简明推荐理由。
-
-### 3.7 创意 6：「本周战果画卷」（`WeeklyShowcase` + `ShowcaseBitmap`）
-- **复用 `MomentumEngine` 历史窗口**：在现有 `Momentum` 模型上增加 `val dayMultipliers: Map<LocalDate, Double> = emptyMap()`（复用原逐日累积算法，保留选中周之前的完整历史连胜与均值窗口！）；
-- **`PlanWeek.showcase(summaries, momentum, today)`**：
-  - 已完成蓝图项 `doneCount / activeCount`；本周真实总专注分钟（`weekFocus` 去重不双算）；
-  - 按轨道汇总专注分钟分布（含“计划外专注”）；
-  - 周均行动力（当前周分母取本周截至 `today` 已过自然/逻辑天数 `1..7`，完整历史周分母取 `7`）与本周动量峰值倍率；
-  - **本周最硬核突破 Top 1**：候选集合 = 本周已完成蓝图项与本周 `weekDone`（去重关联），得分 `difficulty * (1.0 + ln(1.0 + focusedMinutes / 30.0))`，并列按 `difficulty DESC → focusedMinutes DESC → id ASC` 确定性决胜；
-  - 已完成亮点清单（最多 6 条，使用 `label` 隐藏机器码）。
-- **`ShowcaseBitmap`（渲染与写入彻底解耦）**：
-  - `render(showcase: WeeklyShowcase, colors: ColorScheme): Bitmap`：纯 `android.graphics.Canvas` + `StaticLayout` 离屏绘制 `1080px` 宽自适应高度（硬上限 `2600px`，长文本安全截断省略），支持浅/深 5 套配色；
-  - `saveToGallery(context: Context, bitmap: Bitmap, weekStart: String): Result<Uri>`：使用 `MediaStore.Images.Media.EXTERNAL_CONTENT_URI` + `RELATIVE_PATH = "Pictures/DoneList"` + `IS_PENDING = 1` → 写入并检查 `bitmap.compress(PNG, 100, stream)` 返回 `true` → 更新 `IS_PENDING = 0`；任意异常或取消立即 `contentResolver.delete(uri, null, null)` 清理残缺条目！
+### 2.3 可选一键「按 v3 重算历史行动力」（防死锁、防覆盖手写总结、防污染护盾）
+- 入口：`SettingsScreen` →「数据备份与迁移」卡片底部增加 **`按 v3 重算历史行动力`** 按钮（带确认对话框）。
+- `BackupRepository` 暴露仅供已持共享 `imports.mutex` 调用方使用的内部方法 **`writePreActionSnapshotUnlocked(prefix: String, keep: Int)`**（严禁嵌套加锁！）：
+  - `pre_recalc_<ts>.json` 使用独立轮换规则 `pre_recalc_\d+\.json`（保留最近 3 份，绝不误删 `pre_import_` 或 `auto_`），并在 `snapshots()` 中独立列举（`auto_` 7 + `pre_import_` 3 + `pre_recalc_` 3）。
+- 执行流程（由 `AppContainer` 组装 `recalculateAllHistory(): Int`，持 `imports.mutex`）：
+  1. 校验 `!focusActive()`，否则抛 `"请先结束或重置当前专注后再重算"`；
+  2. 校验无在途分析与评测（`!focus.hasPendingWork() && !done.hasPendingWork()`），否则抛 `"AI 正在整理分析中，请稍候再试"`（保证零篡改 `focus_sessions.extraction_status`）；
+  3. **先写**验证通过的紧急快照 `pre_recalc_<ts>.json`（快照失败直接中止，不动库；事务失败保留已验证快照）；
+  4. 单 Room 事务内遍历全部已有日期（`daily_summaries ∪ done_records ∪ focus_sessions`）：
+     - 使用 `DoneRecordDao.updateTaskRawScore(id, rawScore)` 更新每条记录单条分（**严禁修改 `updated_at` 与 `revision`**）；
+     - 使用统一 `sessionDifficulties` + `ActionScoreEngine.calculate` 计算 v3 日统计；缺失摘要行时才用 `ensure` 补建（`updatedAt = maxOf(tasks, sessions)`），已有行调用 `DailySummaryDao.updateStatsPreservingTimestamp(...)` 仅更新统计列与 `score_rules_version = 3`（**严禁修改 `updated_at`、`summary_text`、`summary_source`、`is_user_locked`、`pending_ai_suggestion`、`last_record_fingerprint`**，杜绝重算旧手写总结在多设备合并时反杀更新的手写正文！）；
+     - **严禁改动 `streak_shield_logs` 与 `unlocked_landmarks`**（动量、XP、印章余额等派生值自动随新分计算并兼容超支余额）；不批量触发历史在线总结；
+  5. 事务外调用 `onDataChanged()`（刷新微件与自动快照）并返回重算天数。
 
 ---
 
-## 4. UI / UX 交互要点
+## 3. 回顾页 / 今日总结统一 4 段固定模板（`SummaryTemplate`）
 
-1. **蓝图页（`BlueprintScreen`）**：
-   - 周标题点击回到当前逻辑周（非本周时显示小字 `回本周`）；
-   - 筛选区：轨道胶囊 + 精力胶囊 + 持久化 **`隐藏已完成 (N)` / `显示已完成 (N)`**；
-   - 汇总行：`已完成 A · 进行中 B · 共 Y 项 · 本周专注 X.X / 预算 Z.Z h`；
-   - 操作行：`导入` · `＋ 添加` · `帮我选` · `战果`（多轨时右侧增设 `全部折叠/展开`）；
-   - 轨道头与分组头点击折叠/展开（轨道折叠态显示 `已完成 A/B · X.Xh`）；
-   - 任务卡左侧轻圆圈一键勾选完成（无“外部”字样），隐藏态勾选弹 `已完成「...」 · 撤销` Snackbar；隐藏态列表底部展示 `已隐藏 N 项已完成任务 · 点此展开`；
-   - 「帮我选」Sheet 熬夜窗口默认预选 `疲惫收尾`，推 1～3 卡一点直达专注（空推荐给出温和休息提示）；
-   - 「战果」Sheet 展示本周战果预览卡 + **`保存画卷图片`** + **`复制文字战报`**（统一 `已完成/未完成` 文案）。
-2. **导入页（`BlueprintImportScreen`）**：
-   - 顶部增加持久化开关 **`不导入已完成任务`**（切换时递增请求序号刷新全部队列 Diff，刷新期间禁用确认按钮）；
-   - 预览显示 `新增 N · 原地更新 M · 跳过已完成 S · 归档 K · 移除 R`；全部跳过的空新轨标明无需导入。
-3. **专注页（`FocusScreen`）& `ManualSessionSheet`**：
-   - `Timer` 用 `LaunchedEffect(prefill)` 同步蓝图「去专注」新传入的任务；普通预设时长 `minutes` 始终独立钳位 `1..240`，不从超过 240 分钟的续时会话继承非法预设；
-   - 开始前与补录弹窗支持 **多选挂靠（最多 5 项）**（`PlanMultiChoice`）；
-   - 运行态计时环下方展示当前项与 **`切任务`** 轻胶囊（切任务弹窗底部附可选 `同时标记当前项已完成`）；
-   - 心得整理卡（`ReflectionPrompt`）：倒计时完成后显示 **`趁热续时 +10m` / `+15m`**；列出本次挂靠的未完成项供顺手勾选 **`☐ 标记「...」已完成`**；
-   - 历史专注卡（`FocusCard`）：多挂靠展示各任务耗时摘要；编辑 Sheet 支持多选重绑与展开 `±5m` 微调分配（携带 `expectedRevision` 锁定 `MANUAL`）；跨日时段带 `前日/次日` 标注。
-4. **今日页（`TodayScreen` & `Editors.kt`）& 设置页（`SettingsScreen`）**：
-   - 顶栏熬夜窗口显示 `熬夜中 · 0${cutoff}:00 切日`；
-   - `RecordCard` 补显关联蓝图项小签（隐藏机器码）；`RecordEditor` 随手记支持可选单挂靠/显式不挂靠，修复逻辑当日时间戳；
-   - 设置页「外观与专注」新增 **`日切时间（熬夜模式）`** 5 档选择器（`00:00 ~ 04:00`）。
-5. **更新 `app/src/main/assets/plan-prompt.txt`**：同步统一 `status`（兼容 `externalStatus`）与简洁 `code` 规范。
+### 3.1 适用范围与固定格式
+- 适用于**新生成的非空 AI 总结**（空日维持 `SummarySource.EMPTY`，已有历史原文与 `isUserLocked == true` 手写总结不强制改写，新建议按原规则进入 `pendingAiSuggestion`）。
+- 统一 4 段结构（每个标题独立成行、按顺序各出现一次、正文非空、严禁出现多余 `【...】` 段落标题或重复总览）：
+  ```text
+  【今日总览】专注 4 小时 30 分钟（3 段，平均利用率 108%）｜行动力 68 分
+  【专注脉络】
+  · 09:00–10:30｜线性代数｜推进 LA-3 参数讨论与基础解系
+  【成果与进展】蓝图进展与独立完成摘要
+  【简评】1～2 句结合近 7 日均值与投入状态的客观复盘
+  ```
+- **精确总览行 `SummaryTemplate.overviewLine(context)`**（本地代码确定性生成）：
+  - 用 `Long` 累加 `focus.sumOf { it.actualSeconds.toLong() }`，换算 `totalMinutes = totalSeconds / 60`（向下取整，与全应用口径一致）：`0` 分钟写 `专注 0 分钟｜完成 ${tasks.size} 项记录｜行动力 ${actionScore} 分`；`< 60m` 写 `Y 分钟`；整小时写 `X 小时`；其余写 `X 小时 Y 分钟`。
+- **在线 DeepSeek 强校验与定向重试（`DeepSeekAiClient.generateDailySummary`）**：
+  - System Prompt 显式给出上述 4 段模板及 `orderIndex` / `timeRange`（保留 `前日/次日` 标记）逐段正序要求；
+  - 解析回调 `SummaryTemplate.validateAndNormalize(raw, context)`：
+    1. 将首行替换为本地精确 `overviewLine(context)`（或校验首行标题后替换，防止重复总览）；
+    2. 校验 4 个标题独立成行、严格按序各出现 1 次、无额外 `【...】` 标题、每段正文非空；
+    3. 当 `focus.isNotEmpty()` 时，校验每段专注的 `timeRange` 全部出现在 `【专注脉络】` 中且**出现位置严格递增**（杜绝漏段与倒序！）；
+    4. 校验失败在总结回调内显式抛出 **`Failure("格式错误", retry = true)`**（仅放开总结解析 1 次重试，沿用现有最多 2 次请求与 60s 总超时，不扩大其他 AI 接口重试面），耗尽后由 `HybridAiRouter` 降级至 `OfflineAiEngine` 产出同 4 段模板！
+- **`OfflineAiEngine.generateDailySummary`**：直接输出完全相同的 4 段模板（无专注时 `【专注脉络】` 写 `· 今日以独立记录为主，无计时专注段。`）。
 
 ---
 
-## 5. 跨版本备份升级与多设备合并（`BACKUP_SCHEMA_VERSION = 4`）
+## 4. 挂靠筛选、切任务、双入口拖动滑块、自动匹配与标签精简
 
-### 5.1 `BackupData` 扩展（覆盖全部 10 张表）
-- `BACKUP_SCHEMA_VERSION = 4`；
-- `BackupData` 新增 `val focusPlanLinks: List<FocusPlanLink> = emptyList()`；
-- `DoneRecord` 含 `planMatchLocked: Boolean = false`；`UserPreferences` 含 `dayCutoffHour`、`hideCompletedBlueprint`、`skipCompletedOnImport`（严格脱敏不含 `aiApiKey`）。
+### 4.1 挂靠选择弹窗升级（`PlanChoice.kt`）
+- `PlanMultiChoice` 默认过滤 `it.externalStatus == PlanItemStatus.PENDING`（已选 `ids` 中的项即使已完成仍保留在已选提示与底部开关内）；底部当存在已完成项时展示 **`显示已完成项 (N)`** 切换开关；
+- 当有效可选列表 `> 4` 条或存在多轨/多组时，顶部展示精简筛选区：**关键词搜索框**（匹配 `title/code/groupName/tag`）+ **轨道胶囊**（多轨显示）+ **分组胶囊**（当前轨道含多组时显示）；
+- **确认按钮防丢失**：点击「确认挂靠」时从**完整未归档有效目录 `allValidOptions`**（而非当前搜索/隐藏筛选后的子集）解析 `chosen`！
 
-### 5.2 顺序链式树层迁移（`BackupSchemaMigrator`）
-- 按版本顺序依次执行 **`1 → 2` → `2 → 3` → `3 → 4`**，最后显式断言 `version == BACKUP_SCHEMA_VERSION`（`4`），每步保留 `extend()` 冲突检测，未知或 `> 4` 版本直接拒绝：
-  - `upgrade3To4(root)`：
-    - 遍历 `focusSessions`，为每条 `planItemId != null` 合成一条 `focusPlanLinks`（`allocatedSeconds = actualSeconds`, `matchedSubstepsJson = row.matchedSubstepsJson`, `allocationSource = "WEIGHTED"`, `sortOrder = 0`）；
-    - 为 `doneRecords` 逐行补 `"planMatchLocked": false`；
-    - 为 `preferences` 补 `"dayCutoffHour": 0`、`"hideCompletedBlueprint": false`、`"skipCompletedOnImport": false`；
-    - 置 `"backupSchemaVersion": 4`。
+### 4.2 预选多任务一键切任务 + 迷你确认 + 结算矩阵
+- **`FocusRepository.start`**：预选 `1..5` 项时均设 `currentSegmentItemId = ids.first()`、`currentSegmentStartElapsedSec = 0`、`switchedInSession = false`。
+- **完整 6 场景结算锁定表**：
 
-### 5.3 `BackupValidator` v4 严校规则
-- `preferences.dayCutoffHour in 0..4`；
-- `focusPlanLinks`：
-  - `(sessionId, planItemId)` 唯一，`sessionId in sessionIds`，`planItemId in itemIds`；
-  - `allocatedSeconds >= 0`、`sortOrder >= 0`、`matchedSubstepsJson` 为合法 JSON 字符串数组；
-  - 按 `sessionId` 分组每组 `size <= 5`；
-  - 对每条 `session`：若有链接，使用 `Long` 累加校验 `links.sumOf { it.allocatedSeconds.toLong() } == session.actualSeconds.toLong()`，校验 `session.planItemId == primary.planItemId`（`minWith(compareBy(sortOrder, planItemId))`）且 `session.matchedSubstepsJson` 等于各链接去重并集；若无链接，校验 `session.planItemId == null`；
-- **输入自洽与合并后校验分离**：
-  - `BackupValidator.parse()` 先校验导入备份自身内部 `sourceFocusId` 同日引用一致性（对未出现在导入专注里的外键，按本地专注校验）；
-  - 合并跨日续时后的子记录对齐放到 `applyData` 合并后统一收敛与复验，彻底杜绝旧备份子记录或手编成果阻断合法合并！
+| 场景 | 精确结算行为 |
+| :--- | :--- |
+| 普通多选未切换（`!extending && !switchedInSession && ids.size > 1`） | 忽略默认首项产生的未切换段，传入 `rawCheckpoints = emptyList()`，按 `WEIGHTED` 公平分摊 |
+| 普通多选已切换（`!extending && switchedInSession`） | 首项计入 `0..t1`，后续按精确打点 `CHECKPOINT` 结算，未归属余量单独加权分摊 |
+| 多项续时未切换（`extending && !switchedInSession`） | 保留原 `baseLinks` 与来源，仅将新增秒数按原有效基线比例追加（不再依赖 `currentSegmentItemId == null`！） |
+| 续时已切换（`extending && switchedInSession`） | 从 `baseActualSeconds` 起记录本轮增量打点，保留基线不重复计算，合并取 `maxOf(baseSource, deltaSource)` |
+| 切换后某项被删除 | 过滤失效项，将其释放秒数重新分摊给幸存项，保留幸存项有效打点 |
+| 旧版多选计时器恢复（持久化了 `currentSegmentItemId == null`） | 保持 `currentSegmentItemId == null`，绝不把升级前未知时间虚构为首项打点；`insertOnce`/`matchesBase` 崩溃幂等保持不变 |
 
-### 5.4 `MERGE_BY_UUID` 双端改号、跨日续时与多链接合并规则
-1. **轨道与任务两阶段合并（支持编辑 `code`！）**：
-   - 先合并 `weekly_plans`（自然键 `(sourceKey, weekStart)`，`maxWith(compareBy(updatedAt, id))`），构建 `planIds` 重映射；
-   - **任务阶段 A（同 UUID 改号仲裁）**：将所有 `plan_items` 的 `planId` 重映射后按 `id` 分组——若同一 `id` 落入两个不同的重映射 `planId` 直接拒绝；若同 `id` 同 `planId` 仅 `code` 不同，按 `(updatedAt, code)` 取胜出版本（记录该 `id` 曾发生改号）；
-   - **任务阶段 B（不同 UUID 自然键合并与冲突保护）**：对阶段 A 胜出集按 `(planId, code)` 分组——若组内出现来自同一侧的重复或因改号撞上另一个原本独立存在的真实任务（即其中一方 `id` 在原两侧拥有不同 `code` 而撞入另一方已有 `code` 的不同 `id`），**明确拒绝有歧义的改号撞车**；其余正常跨端独立导入同 `(planId, code)` 按 `maxWith(compareBy(updatedAt, id))` 合并并记录 `itemIds` 重映射！
-2. **胜出专注的 `focus_plan_links` 整组替换与碰撞归并**：
-   - 对每条最终胜出的 `FocusSession`，取其同源（胜出侧）的 `focusPlanLinks`（胜出侧为空即解绑，清空链接），将 `planItemId` 经 `itemIds` 重映射；
-   - 若重映射后同专注内出现重复 `planItemId`，合并为一行：`allocatedSeconds` 相加、`matchedSubstepsJson` 去重合并、`allocationSource` 取较高保护级（`maxOf`）、`sortOrder` 取较小者，再同步刷新 `session` 双镜像列。
-3. **跨日续时与 `sourceFocusId` 成果对齐**：
-   - 对未手编机器提取项（`isAiExtracted == true && userEdited == false`），仅保留属于胜出 `FocusSession` 同一侧的提取集合（避免双端各自分析生成不同 UUID 叠加重复）；
-   - 对所有最终保留且带 `sourceFocusId == winningSession.id` 的 `DoneRecord`（**包含 `userEdited == true` 手编成果**），若其 `dateKey != winningSession.dateKey`，自动将 `dateKey` 对齐至 `winningSession.dateKey`（保留原手编内容、难度锁和真实 `completedAt`），并将新旧两日均加入 `changed` 集合重算统计！
-4. **恢复护盾与历史分保护**：
-   - 纯计划/链接重映射不改写历史 `daily_summaries` 得分；
-   - `restoreStatsAndShields` 使用 `data.preferences.dayCutoffHour` 计算参考日；重复合并同一备份 100% 幂等。
+- **运行中 UI（`FocusScreen.kt` `Checkpoint`）**：
+  - 当 `timer.planItemIds.size >= 2` 时，计时环下方横向排列已挂靠任务胶囊（当前进行中项带 `●` 主题高亮，其余项点击触发迷你确认 Dialog：`切换至「目标」？`；若当前项仍为 `PENDING` 询问是否同时标完成，提供 **`仅切换`** 与 **`标完成并切换`**；若当前项已完成则直接切换）；
+  - 最右侧提供 **`＋ 追加`**（`planItemIds.size < 5` 时显示，打开带筛选与默认隐藏已完成的选择 Sheet）；单挂靠或无挂靠时沿用原单行胶囊 + `切任务` 按钮。
+
+### 4.3 双入口整数秒拖动分配与心得卡原子提交
+- 统一复用组件 `AllocationControls(actualSeconds, items, values, onChange)`：
+  - **2 项挂靠**：单滑块直接调整首项整数秒（按 60 秒吸附、拖动端点直达 `0` 与 `actualSeconds`），次项严格 **`b = actualSeconds - a`**（完整保留如 `901s` 的 1 秒余量！）+ `±5m / ±1m` 按钮；
+  - **3～5 项挂靠**：每项配备独立滑块，拖动某项固定其新秒数，其余各项通过 `AllocationEngine.distribute(actualSeconds - newVal, otherWeights)` 实时重算整数秒（允许 `0s`、处理全零其余权重、总和恒等于 `actualSeconds`！）+ `±5m / ±1m` 按钮；
+  - 草稿状态严格绑定 `remember(row.id, row.revision, links)`，绝不拿旧草稿配新 `revision` 误提交。
+- **心得卡原子组合提交 `FocusRepository.commitReflectionPrompt(...)`**：
+  - 签名：`(sessionId: String, expectedRevision: Long, allocations: Map<String, Int>? = null, markDoneIds: List<String> = emptyList(), flowChoice: FlowState? = null, reflection: String? = null): Boolean`；
+  - 持 `imports.mutex` **一次**、单 Room 事务内执行：`校验 !extending && current.revision == expectedRevision` → 若 `allocations != null` 严校键集/非负/`Long` 总和并写 `MANUAL` 链接 → 调不加锁 `db.plans().markDone` 标完成 → 应用 `flowChoice` → 应用 `reflection` 并跑离线 `initialAnalysis`（尊重 `MANUAL`/`CHECKPOINT`）→ 整次提交只递增 **1 次** `revision` 并重算当日统计；事务外调度在线 AI 与 `changed(day)`；
+  - `ReflectionPrompt` 中挂靠 `>= 2` 项时直接展示 `AllocationControls`；仅拖动滑块也可点击「保存状态」；**仅在提交返回 `true` 后才清空 `rating.value = null`**，失败保留用户输入草稿！
+
+### 4.4 「自动匹配」修复与防误配（`PlanDao.kt`、`PlanMatching.kt`、`OfflineAiEngine.kt`）
+- `PlanDao.candidates(date, keepId: String? = null)`：查询 `WHERE :date BETWEEN p.week_start AND p.week_end AND i.is_archived = 0 AND (i.external_status = 'PENDING' OR i.id = :keepId)`（仅用于自动候选，不改动按 ID 读取的手动/历史查询；同时保护已自动挂靠但刚标完成的旧项在重分析时不被意外解绑！）；
+- 在完整候选集上统计 `ambiguousTag` / `ambiguousCode` 后再执行 25 项 / 16 KiB 截断；
+- `PlanItemPrompt.rank(text, tag)` 分层权重（同分仍返回 `null` 防瞎猜）：
+  1. 非歧义 `code` 精确命中：`10000`；
+  2. `title` 关键词命中：`200 + hits * 10`（伴随歧义 `code` 再 `+50`）；
+  3. `substeps` 关键词命中：`100 + hits * 5`；
+  4. `group` 命中：`40`（仅当能区分唯一项或作为次级打破并列，避免同组多项拉平唯一标签！因此唯一 `tag` 命中置 `60` 高于泛化 `group` 命中 `40`！）；
+- `OfflineAiEngine.analyzeFocusReflection`：`match(...)` 接收完整心得文本（`text`）+ 提取短语，**仅用于判断归属任务**；提取成果与子步骤证据依然严格走 `achievements(text)` 保留否定与未来计划过滤；
+- UI 提示：未锁定时计划芯片写 `自动匹配（写心得后识别）`；`FocusCard` 若 `reflection.isNotBlank() && links.isEmpty() && !planMatchLocked` 显式展示 `未自动命中 · 点此手选`；`ReflectionField` 占位符给出简明写法引导。
+
+### 4.5 快捷标签池精简（`Daos.kt` + `Editors.kt`）
+- `TagHistoryDao.recent()` 移除 `plan_items` 与 `habits`，仅查用户真实用过的 `focus_sessions.tag` 与 `done_records.tag`（保留全量历史供键入搜索，不截断 `LIMIT 20`）：
+  ```sql
+  SELECT label FROM (
+      SELECT trim(tag, $WHITESPACE) AS label, ended_at AS used FROM focus_sessions
+      UNION ALL SELECT trim(tag, $WHITESPACE), completed_at FROM done_records
+  )
+  WHERE label != '' AND label NOT IN (SELECT tag FROM hidden_tags)
+  GROUP BY label ORDER BY max(used) DESC, label
+  ```
+- `TagField`（`Editors.kt`）：输入框为空时显示 `recent.take(2)`（最近 2 个），输入关键词时过滤展示 `matches.take(5)`；`used()`、趋势与日志查询不变，长按隐藏继续仅作用于快捷建议。
 
 ---
 
-## 6. v2.2 分阶段开发与验收里程碑
+## 5. 蓝图页极简高密度瘦身（`BlueprintScreen.kt`）
 
-所有编码在独立 Git Worktree 中按以下 3 阶段推进，每阶段程序员自测提交，架构师逐阶段验收：
+- **紧凑 3 行顶栏**：
+  1. `< MM.dd–MM.dd >`（点击回本周）+ 右侧 4 紧凑操作：**`帮我选`** · **`战果`** · **`＋`（弹窗二选一：「手动添加任务」 / 「导入伴生 JSON」）** · **`⋯`（全部折叠/展开、复制伴生提示词）**；
+  2. 左侧精简统计 `已完成 A/Y · 专注 X.X/Z.Zh` + 右侧紧凑切换 **`隐藏已完成`** / **`显示已完成 (A)`**；
+  3. 左侧轨道横滑胶囊（单轨省略）+ 右侧 **`筛选`** 图标按钮（点击弹出高/中/低精力菜单，选中时高亮）。
+- **紧凑 1 行轨道头 + 逐项懒加载视觉白卡（保留 `animateItem()`！）**：
+  - 轨道头：`▾ 轨道名 · A/B · X.Xh` + 右侧极小 `ⓘ`（点击轻弹窗看 `weekTheme`/`weeklyContext`）+ `⋮` 轨道菜单；
+  - 轨道折叠与分组折叠状态以 `rememberSaveable` 保存（Tab 切换不丢失！）；
+  - **保持每个任务作为独立的 `LazyColumn` `items(key = "item-" + row.id)`**：通过给同轨首/中/尾行施加对应上下圆角、`surface` 背景与 `0.5dp` 极淡底部分割线，视觉上呈一整张干净白卡，同时 100% 保留懒加载与每条任务独立的 `Modifier.animateItem()` 丝滑补位动画；
+  - 每项紧凑 2 行（~64dp）：
+    - 第 1 行：`[○]`（`48dp` 触控区）+ 1 行截断干净标题 `row.label` + 右侧紧凑 `45/150m`（超预算翡翠高亮）；
+    - 第 2 行：精力色点 + 可选 `必做/选做` + `难度 1.45` + 可选短备注 + `2dp` 极细圆角进度条（去除“未完成”和“已专注”冗余文字）。
+
+---
+
+## 6. 高刷请求 + 120Hz 物理动效 + Tab 状态保持 + Release R8
+
+### 6.1 高刷新率请求（`MainActivity.kt`）
+- 显式区分 API 30+（`display`）与 API 29（`@Suppress("DEPRECATION") windowManager.defaultDisplay`），读取当前 `Display.Mode` 的 `physicalWidth × physicalHeight`，从 `supportedModes` 中选取同物理分辨率下 `refreshRate` 最高者，设置 `window.attributes.preferredDisplayModeId = best.modeId`（无更高模式则保持默认，外层 `runCatching` 兜底兼容测试与受限设备）。
+
+### 6.2 统一 120Hz 物理动效与 Tab 状态保持（`ui/theme/Motion.kt` + `DoneListApp.kt`）
+- 新增 `ui/theme/Motion.kt`：`SnappySpring`（`dampingRatio = 0.84f, stiffness = 520f`）、`ExpandSpring`（`dampingRatio = 0.88f, stiffness = 440f`）、`EnterFade` / `ExitFade`、`TabSlide`；
+- **统一一级导航与状态恢复（解决 `prefill` / `QUICK_ADD` 冲突！）**：
+  - `DoneListApp` 抽取 `navigateTab(target: Tab)`，使用 `popUpTo(nav.graph.findStartDestination().id) { saveState = true }; launchSingleTop = true; restoreState = true`；
+  - `prefill` 包装为一次性事件 **`data class FocusPrefill(val seq: Long, val item: PlanItem)`**（每点「去专注」递增 `seq`，同任务再次跳转亦触发！）；消费逻辑放在 **`FocusScreen` 顶层 `LaunchedEffect(prefill?.seq)`**（不放进可能滚出屏幕的 `Timer` item 内部！），收到后立即滚动至顶部 `list.animateScrollToItem(0)`、覆写未运行计时器的草稿选择并调用 `onPrefillConsumed()`（若计时器正运行则弹出 Toast 并同样消费清除事件，绝不遗留！）；
+  - `QUICK_ADD` 通过一次性 `quickAdd` 计数触发时，强制 `TodayScreen` 置空 `selected = null` 并打开新建「随手记」，绝不误开旧记录编辑；
+- **控件与列表动效**：
+  - 蓝图页与今日页列表项施加 `Modifier.animateItem(...)`；折叠箭头 `animateFloatAsState` 旋转；勾选圆圈轻弹缩放 + 触觉反馈；`Theme.kt` 缓存 `Typography` 构造结果；热点派生集合使用 `remember(...)` 减少重组开销。
+
+### 6.3 Release R8 优化与防裁剪验证（`app/build.gradle.kts` + `app/proguard-rules.pro`）
+- `buildTypes.release` 开启 `isMinifyEnabled = true`、`isShrinkResources = true`、`proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")`；
+- 编写精准 `app/proguard-rules.pro`（严禁全局 `-keep class **` 或全局 `-dontwarn **`）：
+  - 保护 `com.donelist.app` 下所有 `@Serializable` 模型、生成 `$$serializer` 与 `Companion`；
+  - 保护 Room `DoneListDatabase_Impl`、所有 DAO/Entity 与全部持久化枚举（`values()` / `valueOf(String)`，覆盖 Room TEXT、DataStore、JSON 备份与 `MilestoneLevel.valueOf`）；
+  - 保护 Glance `DoneListWidget`、`DoneListWidgetReceiver` 及全部 Manifest 注册组件（`DoneListApplication`、`MainActivity`、`FocusTimerService`、`FocusAlarmReceiver`、`DayCutoffReceiver`）；
+  - 核对传递依赖合并后的 consumer rules，确保 OkHttp / Coroutines / Compose 无缺失类警告；
+- **M3 与发布验证门禁**：
+  - 检查 R8 `mapping.txt` / `seeds.txt` / `usage.txt` 与 `apkanalyzer` / `aapt` 确认关键序列化类、Room 实现、枚举与 Glance 组件全部保留且包体显著瘦身；
+  - 在 `RELEASE_NOTES_v3.0.0.md` 附带 5 步真机覆盖安装 R8 冒烟检查清单（因本机无实体 Android 手机连接，需用户在真机覆盖安装后验证）。
+
+---
+
+## 7. 备份升级与兼容（`BACKUP_SCHEMA_VERSION = 5`）
+
+- `BACKUP_SCHEMA_VERSION = 5`（Room 保持 `version = 4`）：
+  - `BackupSchemaMigrator` 顺序链式 `1 → 2 → 3 → 4 → 5`（`4 → 5` 仅升级版本号，10 表结构保持不变，确保旧版 v2.2 App 遇到含 v3 评分的 v5 备份明确提示 `"请先升级新版 App 后再导入"`）；
+  - `BackupValidator` v5：校验 `scoreRulesVersion in 1..3`；`scoreRulesVersion in 1..2` 维持 `focusBaseScore in 0.0..30.0`，`scoreRulesVersion == 3` 校验 `focusBaseScore.isFinite() && focusBaseScore >= 0.0` 与 `taskRawTotal.isFinite() && taskRawTotal >= 0.0`；`DoneRecord.taskRawScore` 维持 `0.0..66.0` 兼容 v1/v2/v3；
+  - 冻结真实 **`v2.2.0.json`（schema v4）** 样本纳入 `app/src/test/resources/`，与 `v1.0.0`、`v2.0.0`、`v2.1.0` 共同自动验证全链迁移与历史日保护。
+
+---
+
+## 8. v3.0 分阶段开发与验收里程碑（含旧测试迁移清单）
+
+所有编码在独立 Git Worktree 中按以下 3 阶段推进：
 
 | 阶段 | 交付内容 | 必须通过的验收门禁 |
 | :--- | :--- | :--- |
-| **v2.2-M1** | `versionCode = 4` / `2.2.0`、Room `version = 4` + `MIGRATION_3_4` + `4.json`、`FocusPlanLink` 表 + `done_records.plan_match_locked` + 存量回填、**同步接入现有单挂靠全写入路径双表同步（消除校验空窗）**、`LogicalDay` 逻辑日引擎、`AllocationEngine`（防溢出最大余数 + 剩余预估加权 + 结算纯函数）、`PlanRecommendationEngine`（含疲惫严格过滤 HIGH）、`PlanJsonParser` 兼容 `status`/`externalStatus`、`PlanRepository`（跳过新增已完成 + 不误删本地已有项 + 重导保留本地完成态 + 正则 `^M-[a-z0-9]{10,}$` 干净编号/可改 `code` + `activeItems` 集合 + 整轨/单项删项一次性重归一）、`ActiveFocus` 扩展与旧单挂靠恢复兼容、`BackupSchemaMigrator` `1→2→3→4` + `BackupValidator` v4 + `BackupRepository` 两阶段改号/冲突合并、多链接整组替换与跨日对齐、传入恢复后 `dayCutoffHour` 重建护盾 | 冻结真实 `v2.1.0` 导出 JSON 样本，验证真实 SQLite `v1→v2→v3→v4` 与 `v3→v4` 及 Backup `v1/v2/v3→v4` 升级；验证同 UUID 改号合并、双端改号撞车拒绝、胜出空链接解绑、非主项引用归档、整轨删除一次重归一、手编成果跨日对齐与保护、重复合并幂等、导入跳过已完成不误删已有项及失败整批回滚、`LogicalDay` 与 `AllocationEngine` 与 `PlanRecommendationEngine` 全边界单测；`assembleDebug` 绿灯 |
-| **v2.2-M2** | `FocusRepository`（多挂靠 `start`/`addManualSession`/`bindPlanItems`、运行中 `switchCheckpoint` 精确打点+防死锁+到期/暂停守卫+未指定前缀不误归、`extendSession` 心流续时基线冻结/崩溃重放幂等/续时期间互斥保护/跨日迁移/RESET 保留原记录、`updateAllocations` 携带 `expectedRevision` 锁定 `MANUAL`、`LogicalDay` 全路径接入）、`AiEngine`/`DeepSeekAiClient`/`OfflineAiEngine` 多挂靠校准（尊重 `MANUAL`/`CHECKPOINT` 不覆盖、逐条提取精准归属及独立子步骤、部分时长离线合理分摊、完整版本校验防脏写）、`DoneRepository` 随手记 `planMatchLocked` 显式挂靠与 `unlockLandmark` 逻辑日、`RealtimeSummaryCoordinator` 跨零点前后日标注与多挂靠累计时长、`PlanDao`/`PlanWeek` 观察链接表与跨周非主项查询、`PlanReport` 统一文案与 `MomentumEngine` 周内倍率 + `WeeklyShowcase` 统计引擎 | 覆盖预选多项后迟到打点（前缀不误归）、暂停切换、到期同时切换、连续续时、提前结束提交后崩溃重放、续时 RESET 保留原记录、续时跨日手编成果迁移、AI 返回与手动微调并发、单条提取成果独立归属与子步骤、独立随手记显式挂靠/不挂靠不被重评覆盖、多挂靠全周不双算总时长、`SummaryContext` 前日/次日正序标注与 `WeeklyShowcase` 排序决胜单测；全量单测与 `assembleDebug` 绿灯 |
-| **v2.2-M3** | `DoneListApp` / `MainActivity` / `DoneListWidget` + `DayCutoffReceiver` 逻辑日、午夜熬夜标识与日切自动刷新、`SettingsScreen` 5 档日切时间设置、`BlueprintScreen`（统一已完成文案、卡片轻圆圈一键勾选+撤销、隐藏/显示已完成持久化、轨道与分组一键折叠、全部折叠/展开、点击周标题回本周、「此刻精力帮我选」面板、「本周战果画卷」预览与 `ShowcaseBitmap` PNG `IS_PENDING` 保存及失败清理+文字战报）、`BlueprintImportScreen`「不导入已完成任务」开关与刷新防竞态、`FocusScreen` & `ManualSessionSheet`（修复 `prefill` 滞留、续时不污染 240m 预设、多选挂靠、运行中「切任务」胶囊、心得卡心流续时与勾选完成、历史卡多挂靠展示与 `±5m` 微调）、`TodayScreen` & `Editors.kt`（补显蓝图标签、修复熬夜随手记时间戳、随手记挂靠）、更新 `plan-prompt.txt` | 端到端 Compose/Robolectric UI 回归（覆盖日切前后各 1 秒、午夜前后台切换、运行中修改日切、微件独立刷新、重复蓝图预填、统一完成态+隐藏/显示、导入跳过已完成、轨道/分组折叠、乱码编号隐身、多挂靠与运行中切任务、心流续时、仅有高脑力任务时的疲惫推荐、PNG 成功与失败清理及深色超长文本渲染）；Debug / Release 双变体全量测试 100% 通过；Debug 与未签名 Release APK 构建与 Manifest 核查通过 |
+| **v3-M1** | `versionCode = 5` / `3.0.0`、**先冻结真实 `v2.2.0.json`（schema v4）样本**、`ActionScoreConfig` & `ActionScoreEngine` v3（柔和难度 `[0.80, 1.45]` + 单段最高档突破 + 独立随手记 90m 软上限 + 纯 `WEIGHTED` 无权均难度不受估时影响）、统一 `db.sessionDifficulties` 与 `db.recalculate`（接入普通写入/`bindPlanItems`/`updateAllocations`/`PlanRepository.remove`/`BackupRepository`）、`recalculateAllHistory`（无死锁 `pre_recalc_` 独立轮换快照 + 在途分析拒绝 + 保留 `updatedAt`/手写总结/护盾/地标）、`BackupSchemaMigrator` `1→2→3→4→5` + `BackupValidator` v5 + `MERGE_BY_UUID` 链接变更检测与纯导入旧日保护、`HistoryStats.trend` 独立计算、`TagHistoryDao.recent()` 仅查真实用过标签 | 覆盖 v3 数值梯度（2h50m vs 4.5h 稳涨 +15~20 分、同段同最高档抗拆分、纯 `WEIGHTED` 改 `estimatedMinutes` 零得分差、独立随手记 90m 软上限）、`recalculateAllHistory` 不改 `updatedAt`（验证重算旧手写总结后再合并较新手写总结不被反杀）+ 护盾/地标不变 + 快照失败中止、`v1/v2/v2.1/v2.2 → v5` 全链升级、更新 `ActionScoreEngineTest`/`BackupRepositoryTest`/`DoneRepositoryTest` 旧断言而不删保护断言；双变体测试全绿、`assembleDebug` 绿灯 |
+| **v3-M2** | `SummaryTemplate` 4 段固定模板（确定性 `【今日总览】` `Long` 秒换算 + 严校 4 标题顺序与 `timeRange` 正序 + 总结回调定向 `Failure(retry=true)` 重试与离线同模板降级 + 保留 `isUserLocked` 与空日 `EMPTY`）、`FocusRepository` 预选多任务默认首项 + 6 场景结算矩阵（普通未切换不误归首项、续时未切换按 `extending && !switchedInSession`、旧版 `currentSegmentItemId=null` 恢复兼容）+ 原子单锁单事务 `commitReflectionPrompt`、`PlanDao.candidates` 聚焦 `PENDING`（保留未锁旧绑项防解绑）+ `PlanMatching` 分层 `group/substeps` 权重 + `OfflineAiEngine` 全文归属匹配（保留成果/步骤否定过滤） | 覆盖在线/离线 4 段模板（0m/跨零点/仅随手记/格式跑偏重试与降级/手写保护）、6 场景结算（更新 `FocusRepositoryTest` 50m/40m 首次切换为 `[2400,600]` + 未切换回落 + 续时手动基线与崩溃重放）、`commitReflectionPrompt` 原子性与失败保留状态、自动匹配同标签仅 1 项未完成唯一命中及无短语心得按全文/子步骤命中；更新 `AiEngineTest`/`DoneRepositoryTest` Mock 合法模板；双变体测试全绿、`assembleDebug` 绿灯 |
+| **v3-M3** | `MainActivity` API 29/30+ 高刷模式请求、`ui/theme/Motion.kt` 120Hz 物理动效、`DoneListApp` 统一 `navigateTab`（`saveState/restoreState` + 方向感知 Tab 切页 + 一次性 `FocusPrefill` 与 `QUICK_ADD` 防冲突）、`BlueprintScreen` 极简 3 行顶栏 + 1 行轨道头 + 逐项懒加载视觉白卡 64dp 两行项 + `animateItem` + `rememberSaveable` 折叠、`PlanChoice` 默认隐藏已完成 + 搜索/轨道/分组筛选（完整目录解析 `chosen`）+ `AllocationControls` 整数秒单/多滑块（`61s/901s/0s/5项`）、`FocusScreen` 预选一键切胶囊 + 迷你确认框 + 心得卡直出拖动条与未命中提示、`TagField` 空态前 2 标签、`TodayScreen` v3 拆解与简洁记录卡、`SettingsScreen` 一键重算入口、Release R8（`isMinifyEnabled = true` + `isShrinkResources = true` + `proguard-rules.pro`） | 覆盖连续 A→B 预填、切 Tab 后同项再预填、二级页与冷启动 `QUICK_ADD`、蓝图紧凑卡片/筛选/折叠持久、挂靠弹窗隐藏已完成与筛选不丢已选、预选切换胶囊与迷你确认、心得卡仅拖滑块保存与 `61s/901s/0s/5项` 分配、最近 2 标签、v3 拆解、一键重算历史；Debug + Release 双变体测试 100% 通过；R8 优化后未签名 Release APK 构建、包体瘦身、R8 `mapping/seeds` 序列化与枚举/Room/Glance 核查、Manifest 与 ZIP CRC 全部通过 |
 
 ---
 
-## 7. 验收红线
+## 9. 验收红线
 
-1. **v1 / v2 / v2.1 数据 100% 无损继承**：`MIGRATION_1_2 → MIGRATION_2_3 → MIGRATION_3_4` 与 Backup `1→2→3→4` 全链路自动验证；固定 Keystore 覆盖安装 `v2.1.0` 零失败。
-2. **多挂靠绝对守恒、保护序清晰、评分公平**：有链接时 `Σ allocated_seconds == session.actual_seconds`；保护等级严格遵循 `MANUAL > CHECKPOINT > AI > WEIGHTED`；本周总专注按 `session_id` 去重绝不双算；单段防刷分上限 `48.0` 不被绕过。
-3. **熬夜模式绝不乱序、不改历史**：数据库存真实物理时间戳保证全链路正序；跨日标注 `前日/次日`；修改日切时间绝不回溯改写历史 `dateKey` 或历史得分。
-4. **崩溃幂等与防误删**：续时条件更新保证崩溃重放零重复、中途 RESET 保留原记录；导入「不导入已完成」绝不误删本地已存在项；`planMatchLocked` 同步保护专注与独立随手记。
+1. **全版本数据 100% 无损继承**：Room `v4` 零破坏，冻结 `v1.0.0`、`v2.0.0`、`v2.1.0`、`v2.2.0` 四代样本通过 Backup `1→2→3→4→5` 自动验证；阶段 4 固定 Keystore 签名与 `v2.2.0` 指纹一致，覆盖安装零失败。
+2. **行动力公平、口径统一、绝不反杀旧手写**：全入口复用统一难度解析与计分；纯 `WEIGHTED` 多挂靠严格不受 `estimatedMinutes` 影响；历史一键重算前必落盘独立轮换 `pre_recalc_` 快照且不改动 `updatedAt`、手写总结、护盾与地标。
+3. **新生成 AI 总结 100% 遵循 4 段模板**：在线严格校验并定向重试，失败无损降级离线同模板，`【今日总览】` 时长精准、脉络按序完整。
+4. **并发原子性与 R8 发布包安全**：心得卡单锁单事务原子提交且失败不丢草稿；R8 `proguard-rules.pro` 精准保护全部序列化模型、Room、枚举与 Glance 组件，双变体全测通过。
