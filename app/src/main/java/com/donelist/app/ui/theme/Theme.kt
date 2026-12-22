@@ -58,7 +58,16 @@ private fun fade(value: Color) = animateColorAsState(value, tween(320), label = 
 fun DoneListTheme(mode: ThemeMode, palette: ColorPalette, content: @Composable () -> Unit) {
     val dark = mode.dark(isSystemInDarkTheme())
     val c = remember(dark, palette) { palette.colors(dark) }
-    val type = remember { Typography() }
+    val type = remember {
+        val base = Typography()
+        base.copy(
+            displayLarge = base.displayLarge.copy(fontFeatureSettings = "tnum"),
+            titleLarge = base.titleLarge.copy(fontFeatureSettings = "tnum"),
+            labelLarge = base.labelLarge.copy(fontFeatureSettings = "tnum"),
+            bodyMedium = base.bodyMedium.copy(fontFeatureSettings = "tnum")
+        )
+    }
+    val shapes = remember { Shapes(large = RoundedCornerShape(22.dp)) }
     MaterialTheme(
         colorScheme = c.copy(
             primary = fade(c.primary), secondary = fade(c.secondary), onPrimary = fade(c.onPrimary),
@@ -68,13 +77,8 @@ fun DoneListTheme(mode: ThemeMode, palette: ColorPalette, content: @Composable (
             onPrimaryContainer = fade(c.onPrimaryContainer), outlineVariant = fade(c.outlineVariant),
             surfaceContainer = fade(c.surfaceContainer), secondaryContainer = fade(c.secondaryContainer)
         ),
-        shapes = Shapes(large = RoundedCornerShape(22.dp)),
-        typography = type.copy(
-            displayLarge = type.displayLarge.copy(fontFeatureSettings = "tnum"),
-            titleLarge = type.titleLarge.copy(fontFeatureSettings = "tnum"),
-            labelLarge = type.labelLarge.copy(fontFeatureSettings = "tnum"),
-            bodyMedium = type.bodyMedium.copy(fontFeatureSettings = "tnum")
-        ),
+        shapes = shapes,
+        typography = type,
         content = content
     )
 }

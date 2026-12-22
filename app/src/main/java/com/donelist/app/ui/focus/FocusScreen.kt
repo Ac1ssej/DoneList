@@ -1,6 +1,9 @@
 package com.donelist.app.ui.focus
 
 import android.Manifest
+import android.widget.Toast
+import com.donelist.app.ui.navigation.FocusPrefill
+import kotlinx.coroutines.flow.first
 import android.content.pm.PackageManager
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -37,6 +40,7 @@ import java.time.*
 import java.util.Locale
 import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 private val modes = listOf("倒计时", "正计时")
 private val flows = listOf("高效心流", "平稳投入", "略分散")
@@ -57,7 +61,7 @@ internal fun MinutesDialog(title: String, initial: Int, close: () -> Unit, max: 
 
 @Composable
 fun FocusScreen(today: LocalDate, prefs: UserPreferences, vm: TodayViewModel,
-                prefill: PlanItem? = null, onPrefillApplied: () -> Unit = {}) {
+                prefill: FocusPrefill? = null, onPrefillConsumed: () -> Unit = {}) {
     val focus = vm.focus
     val active by focus.active.collectAsState(null)
     val rating by focus.rating.collectAsState()
@@ -67,6 +71,23 @@ fun FocusScreen(today: LocalDate, prefs: UserPreferences, vm: TodayViewModel,
     var manual by remember { mutableStateOf(false) }
     LaunchedEffect(focus) { focus.recover(visible = true) }
     val list = rememberLazyListState()
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val draftTag = rememberSaveable { mutableStateOf("") }
+    val draftIds = rememberSaveable { mutableStateOf(emptyList<String>()) }
+    val draftLock = rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(prefill?.seq) {
+        val event = prefill ?: return@LaunchedEffect
+        if (focus.active.first() == null) {
+            draftIds.value = listOf(event.item.id)
+            draftTag.value = event.item.tag
+            draftLock.value = true
+        } else {
+            Toast.makeText(context, "请先结束当前专注", Toast.LENGTH_SHORT).show()
+        }
+        scope.launch { list.animateScrollToItem(0) }
+        onPrefillConsumed()
+    }
     LaunchedEffect(rating?.id) { if (rating != null) list.animateScrollToItem(0) }
     LazyColumn(state = list, modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -92,7 +113,7 @@ fun FocusScreen(today: LocalDate, prefs: UserPreferences, vm: TodayViewModel,
                 }
             }
         }
-        item { Timer(active, prefs, vm, today, prefill, onPrefillApplied) }
+        item { Timer(active, prefs, vm, today, draftTag, draftIds, draftLock) }
         item {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text("今日独立专注流水", style = type.titleMedium)
@@ -109,7 +130,7 @@ fun FocusScreen(today: LocalDate, prefs: UserPreferences, vm: TodayViewModel,
 @Composable
 internal fun ReflectionField(text: String, change: (String) -> Unit) {
     OutlinedTextField(text, change, Modifier.fillMaxWidth().testTag("reflection"), minLines = 3, maxLines = 7,
-        label = { Text("心得感受") }, placeholder = { Text("写下这段做了什么、感觉如何，AI 将自动分析专注强度并提取成果") })
+        label = { Text("心得感受") }, placeholder = { Text("写任务编号或标题和具体进展，例如「完成 LA-3 参数讨论」") })
 }
 
 @Composable
@@ -119,6 +140,10 @@ private fun ReflectionPrompt(row: FocusSession, vm: TodayViewModel) {
     val focus = vm.focus
     val links = vm.links.collectAsState().value[row.id].orEmpty()
     val items = vm.catalog.collectAsState().value?.second.orEmpty()
+    val original = remember(row.id, row.revision, links) { links.associate { it.planItemId to it.allocatedSeconds } }
+    var values by remember(row.id, row.revision, links) { mutableStateOf(original) }
+    var saving by remember { mutableStateOf(false) }
+    var failed by remember { mutableStateOf(false) }
     val pending = links.mapNotNull { link -> items.find { it.id == link.planItemId &&
         !it.isArchived && it.externalStatus == PlanItemStatus.PENDING } }
     var checked by rememberSaveable(row.id) { mutableStateOf(emptyList<String>()) }
@@ -134,6 +159,7 @@ private fun ReflectionPrompt(row: FocusSession, vm: TodayViewModel) {
             }
         }
         SessionPlan(row, vm)
+        if (links.size >= 2) AllocationControls(row.actualSeconds, items, values) { values = it }
         pending.forEach { item ->
             val marked = item.id in checked
             Row(Modifier.fillMaxWidth().clickable {
@@ -146,20 +172,25 @@ private fun ReflectionPrompt(row: FocusSession, vm: TodayViewModel) {
         ReflectionField(text) { text = it }
         Choices(flows, state) { state = if (it == state) -1 else it }
         Text("不选则由 AI 评估，手选后锁定强度。", style = type.bodySmall, color = palette.onSurfaceVariant)
+        if (failed) Text("保存失败，专注可能已更新或正在续时。请核对后重试。", color = palette.error)
         Button(onClick = {
             val choice = FlowState.entries.getOrNull(state)
-            focus.rating.value = null
+            val allocations = values.takeIf { it != original }
+            val reflection = text.trim().ifBlank { null }
+            saving = true
             vm.submit {
-                if (done.isNotEmpty()) vm.plans.markDone(done)
-                if (choice != null) {
-                    focus.updateIntensity(row.id, ActionScoreEngine.intensity(row.copy(flowState = choice)), choice)
+                try {
+                    failed = !focus.commitReflectionPrompt(row.id, row.revision, allocations, done, choice, reflection)
+                    if (!failed && focus.rating.value?.id == row.id) focus.rating.value = null
+                } finally {
+                    saving = false
                 }
-                if (text.isNotBlank()) focus.saveReflection(row.id, text.trim())
             }
-        }, enabled = text.isNotBlank() || state >= 0 || done.isNotEmpty(), modifier = Modifier.fillMaxWidth()) {
+        }, enabled = !saving && (values != original || text.isNotBlank() || state >= 0 || done.isNotEmpty()),
+            modifier = Modifier.fillMaxWidth()) {
             Text(if (text.isBlank()) "保存状态" else "保存并 AI 整理")
         }
-        TextButton(onClick = { focus.rating.value = null }) { Text("暂不写心得") }
+        TextButton(onClick = { focus.rating.value = null }, enabled = !saving) { Text("暂不写心得") }
     }
 }
 
@@ -221,28 +252,20 @@ internal fun FocusCard(row: FocusSession, vm: TodayViewModel) {
 
 @Composable
 private fun Timer(timer: ActiveFocus?, prefs: UserPreferences, vm: TodayViewModel, today: LocalDate,
-                  prefill: PlanItem?, onPrefillApplied: () -> Unit) {
+                  draftTag: MutableState<String>, draftIds: MutableState<List<String>>, draftLock: MutableState<Boolean>) {
     val focus = vm.focus
     val context = LocalContext.current
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
     var mode by rememberSaveable { mutableStateOf(FocusMode.COUNTDOWN) }
     var minutes by rememberSaveable(prefs.defaultFocusMinutes) { mutableIntStateOf(prefs.defaultFocusMinutes.coerceIn(1, 240)) }
-    var tag by rememberSaveable { mutableStateOf(prefill?.tag.orEmpty()) }
-    var planIds by rememberSaveable { mutableStateOf(listOfNotNull(prefill?.id)) }
-    var locked by rememberSaveable { mutableStateOf(prefill != null) }
+    var tag by draftTag
+    var planIds by draftIds
+    var locked by draftLock
     var customize by remember { mutableStateOf(false) }
     var confirm by remember(timer?.sessionId) { mutableStateOf(false) }
     val rest = timer?.phase == Phase.BREAK
     val stopwatch = (timer?.mode ?: mode) == FocusMode.STOPWATCH
     val planned = timer?.plannedSeconds ?: if (stopwatch) 0 else minutes * 60
-    LaunchedEffect(prefill) {
-        if (prefill != null && timer == null) {
-            planIds = listOf(prefill.id)
-            tag = prefill.tag
-            locked = true
-            onPrefillApplied()
-        }
-    }
     LaunchedEffect(timer?.sessionId) {
         if (timer != null && !rest) {
             mode = timer.mode
@@ -351,31 +374,59 @@ private fun Checkpoint(timer: ActiveFocus, today: LocalDate, vm: TodayViewModel)
     val catalog by vm.catalog.collectAsState()
     val (plans, items) = catalog ?: return
     val current = items.find { it.id == timer.currentSegmentItemId }
-    val planIds = plans.filter { today.toString() in it.weekStart..it.weekEnd }.map { it.id }
-    val options = items.filter { !it.isArchived && (it.planId in planIds || it.id in timer.planItemIds) }
     var switching by remember(timer.sessionId) { mutableStateOf(false) }
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Text(current?.label ?: "尚未指定当前项", Modifier.weight(1f), style = type.titleSmall)
-        AssistChip({ switching = true }, label = { Text("切任务") })
+    var target by remember(timer.sessionId, timer.currentSegmentItemId) { mutableStateOf<PlanItem?>(null) }
+    val pending = current != null && !current.isArchived && current.externalStatus == PlanItemStatus.PENDING
+    fun switch(item: PlanItem, mark: Boolean = false) {
+        target = null
+        vm.submit { check(vm.focus.switchCheckpoint(item.id, mark)) }
     }
-    if (switching) Sheet("切任务", { switching = false }) {
-        var mark by remember { mutableStateOf(false) }
-        if (options.isEmpty()) Text("本周还没有可切换的计划项")
-        if (timer.planItemIds.size >= 5) Text("本次已挂靠 5 项，可在这些任务间切换。")
-        options.forEach { item ->
-            val available = item.id != current?.id && (item.id in timer.planItemIds || timer.planItemIds.size < 5)
-            TextButton({
-                switching = false
-                vm.submit { check(vm.focus.switchCheckpoint(item.id, mark)) }
-            }, Modifier.testTag("switch-${item.id}"), enabled = available) {
-                Text(item.label)
+    fun request(item: PlanItem) {
+        if (pending) target = item else switch(item)
+    }
+    if (timer.planItemIds.size >= 2) {
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            for (id in timer.planItemIds) {
+                val item = items.find { it.id == id && !it.isArchived } ?: continue
+                val selected = item.id == current?.id
+                FilterChip(selected, { request(item) }, modifier = Modifier.testTag("switch-$id"), enabled = !selected,
+                    colors = FilterChipDefaults.filterChipColors(disabledSelectedContainerColor = palette.primaryContainer),
+                    label = { Text((if (selected) "● " else "") + item.label, Modifier.widthIn(max = 180.dp),
+                        color = if (selected) palette.primary else palette.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis) })
             }
+            if (timer.planItemIds.size < 5) AssistChip({ switching = true }, label = { Text("＋ 追加") })
         }
-        if (current != null && !current.isArchived && current.externalStatus == PlanItemStatus.PENDING) {
-            Row(Modifier.fillMaxWidth().clickable { mark = !mark }, verticalAlignment = Alignment.CenterVertically) {
+    } else {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(current?.label ?: "尚未指定当前项", Modifier.weight(1f), style = type.titleSmall)
+            AssistChip({ switching = true }, label = { Text("切任务") })
+        }
+    }
+    if (switching) {
+        val planIds = plans.filter { today.toString() in it.weekStart..it.weekEnd }.map { it.id }
+        val options = items.filter { !it.isArchived && it.planId in planIds && it.id !in timer.planItemIds }
+        if (timer.planItemIds.size >= 2) {
+            PlanPicker(plans, options, emptyList(), single = true, allowAuto = false,
+                close = { switching = false }, switching = true) { rows, _ -> request(rows.single()) }
+        } else Sheet("切任务", { switching = false }) {
+            var mark by remember { mutableStateOf(false) }
+            if (options.isEmpty()) Text("本周还没有可切换的计划项")
+            options.forEach { item ->
+                TextButton({ switching = false; switch(item, mark) }, Modifier.testTag("switch-${item.id}")) {
+                    Text(item.label)
+                }
+            }
+            if (pending) Row(Modifier.fillMaxWidth().clickable { mark = !mark },
+                verticalAlignment = Alignment.CenterVertically) {
                 Checkbox(mark, null)
                 Text("同时标记当前项已完成")
             }
         }
+    }
+    target?.let { item ->
+        AlertDialog(onDismissRequest = { target = null }, title = { Text("切换至「${item.label}」？") },
+            text = { Text("同时把「${current?.label}」标为已完成吗？") },
+            confirmButton = { TextButton({ switch(item, true) }) { Text("标完成并切换") } },
+            dismissButton = { TextButton({ switch(item) }) { Text("仅切换") } })
     }
 }

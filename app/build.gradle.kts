@@ -28,6 +28,9 @@ android {
     buildTypes {
         debug { applicationIdSuffix = ".debug" }
         release {
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             // Without a configured keystore AGP produces an unsigned APK only.
             if (!releaseStore.isNullOrBlank()) {
                 signingConfig = signingConfigs.create("production") {
