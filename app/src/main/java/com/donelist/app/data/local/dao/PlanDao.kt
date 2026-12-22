@@ -59,6 +59,12 @@ interface PlanDao {
     fun observeLinks(): Flow<List<FocusPlanLink>>
     @Query("SELECT * FROM focus_plan_links WHERE session_id=:id ORDER BY sort_order, plan_item_id")
     suspend fun linksForSession(id: String): List<FocusPlanLink>
+    @Query("""SELECT CASE WHEN min(l.allocation_source = 'WEIGHTED') = 1 OR sum(l.allocated_seconds) = 0
+            THEN avg(i.difficulty_anchor)
+            ELSE sum(l.allocated_seconds * i.difficulty_anchor) / sum(l.allocated_seconds) END
+        FROM focus_plan_links l JOIN plan_items i ON i.id = l.plan_item_id WHERE l.session_id = :id""")
+    suspend fun sessionDifficulty(id: String): Double?
+
     @Upsert suspend fun saveLinks(links: List<FocusPlanLink>)
     @Query("DELETE FROM focus_plan_links WHERE session_id=:id")
     suspend fun deleteLinks(id: String)

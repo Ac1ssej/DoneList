@@ -14,6 +14,7 @@ object BackupSchemaMigrator {
         if (current() == 1) result = upgrade1To2(result, localHabitNames)
         if (current() == 2) result = upgrade2To3(result)
         if (current() == 3) result = upgrade3To4(result)
+        if (current() == 4) result = JsonObject(result + ("backupSchemaVersion" to JsonPrimitive(5)))
         require(current() == BACKUP_SCHEMA_VERSION)
         return result
     }

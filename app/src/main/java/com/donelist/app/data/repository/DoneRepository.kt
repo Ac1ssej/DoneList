@@ -262,6 +262,23 @@ class DoneRepository(
     suspend fun refresh(day: String) = importMutex.withLock { summaries.schedule(day, immediate = true) }
     fun refreshing(day: String) = summaries.refreshing(day)
 
+    internal fun hasPendingWork() = pending.isNotEmpty()
+
+    /** Caller holds the import mutex and has already verified the emergency snapshot. */
+    internal suspend fun recalculateAllHistory(): Int {
+        val count = db.withTransaction {
+            val days = db.dailySummaries().historyDays()
+            for (day in days) {
+                val records = db.doneRecords().forDay(day)
+                for (row in records) db.doneRecords().updateTaskRawScore(row.id, ActionScoreEngine.taskScore(row))
+                db.recalculate(day, records, db.focusSessions().forDay(day), preserveTimestamp = true)
+            }
+            days.size
+        }
+        onDataChanged()
+        return count
+    }
+
     suspend fun cancelPending() {
         val jobs = evaluations.coroutineContext.job.children.toList()
         jobs.forEach { it.cancel() }
@@ -269,12 +286,36 @@ class DoneRepository(
     }
 }
 
-internal suspend fun DoneListDatabase.recalculate(day: String) {
-    val records = doneRecords().forDay(day)
-    val stats = ActionScoreEngine.calculate(records, focusSessions().forDay(day))
-    val now = System.currentTimeMillis()
-    dailySummaries().ensure(DailySummary(day, updatedAt = now))
-    dailySummaries().updateStats(day, ActionScoreConfig.SCORE_RULES_VERSION, stats.actionScore,
-        stats.taskRawTotal, stats.focusTotalSeconds, stats.focusEfficiency, stats.focusBaseScore,
-        records.size, now)
+internal suspend fun DoneListDatabase.sessionDifficulties(sessions: List<FocusSession>): Map<String, Double> =
+    buildMap {
+        for (session in sessions) plans().sessionDifficulty(session.id)?.let { put(session.id, it) }
+    }
+
+internal suspend fun DoneListDatabase.recalculateAfterLinkChange(day: String) {
+    val old = dailySummaries().find(day)
+    if (old == null || old.scoreRulesVersion >= 3) recalculate(day)
+}
+
+internal suspend fun DoneListDatabase.recalculate(day: String) =
+    recalculate(day, doneRecords().forDay(day), focusSessions().forDay(day), preserveTimestamp = false)
+
+internal suspend fun DoneListDatabase.recalculate(
+    day: String, records: List<DoneRecord>, sessions: List<FocusSession>, preserveTimestamp: Boolean
+) {
+    val stats = ActionScoreEngine.calculate(records, sessions, sessionDifficulties(sessions))
+    val summaries = dailySummaries()
+    val version = ActionScoreConfig.SCORE_RULES_VERSION
+    if (preserveTimestamp) {
+        if (summaries.find(day) == null) {
+            val timestamp = maxOf(records.maxOfOrNull { it.updatedAt } ?: 0L, sessions.maxOfOrNull { it.updatedAt } ?: 0L)
+            summaries.ensure(DailySummary(day, updatedAt = timestamp))
+        }
+        summaries.updateStatsPreservingTimestamp(day, version, stats.actionScore, stats.taskRawTotal,
+            stats.focusTotalSeconds, stats.focusEfficiency, stats.focusBaseScore, records.size)
+    } else {
+        val now = System.currentTimeMillis()
+        summaries.ensure(DailySummary(day, updatedAt = now))
+        summaries.updateStats(day, version, stats.actionScore, stats.taskRawTotal, stats.focusTotalSeconds,
+            stats.focusEfficiency, stats.focusBaseScore, records.size, now)
+    }
 }

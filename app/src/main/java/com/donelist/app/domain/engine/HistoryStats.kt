@@ -63,8 +63,8 @@ object HistoryStats {
         }
         val totals = records.groupBy { it.unit() }.mapValues { (_, rows) -> rows.sumOf { it.quantity ?: 1.0 } }
         val byDay = records.groupBy { it.dateKey }
-        // Same-day splits use the same saturation rule as the Today score.
-        val scores = byDay.mapValues { ActionScoreEngine.calculate(it.value, emptyList()).taskRawTotal }
+        // Include linked outcomes and group quantitative splits before the daily standalone cap.
+        val scores = byDay.mapValues { ActionScoreEngine.taskContribution(it.value) }
         val singleUnit = totals.keys.singleOrNull()
         val daily = List(30) { i ->
             val key = today.minusDays(29L - i).toString()

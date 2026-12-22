@@ -5,7 +5,7 @@ import com.donelist.app.data.local.prefs.UserPreferences
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
-const val BACKUP_SCHEMA_VERSION = 4
+const val BACKUP_SCHEMA_VERSION = 5
 const val APP_PACKAGE = "com.donelist.app"
 internal val backupJson = Json { encodeDefaults = true }
 

@@ -221,10 +221,10 @@ class TodayUiTest {
         onNodeWithContentDescription("上个月").performClick()
         onNodeWithText("今天").performClick()
         if (YearMonth.from(past) != YearMonth.from(today)) onNodeWithContentDescription("上个月").performClick()
-        val date = "$past，行动力 21"
+        val date = "$past，行动力 7"
         waitUntil(5000) { onAllNodesWithContentDescription(date).fetchSemanticsNodes().isNotEmpty() }
         onNodeWithContentDescription(date).performSemanticsAction(SemanticsActions.OnClick)
-        waitFor("行动力  21")
+        waitFor("行动力  7")
         val calendar = onNode(hasScrollToIndexAction())
         calendar.performScrollToNode(hasText("＋  补记"))
         onNodeWithText("＋  补记").performScrollTo().performClick()

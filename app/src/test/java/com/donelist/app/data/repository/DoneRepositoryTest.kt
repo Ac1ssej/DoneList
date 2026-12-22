@@ -88,6 +88,7 @@ class DoneRepositoryTest {
     @Test fun delayedEvaluationCannotOverwriteEditsOrManualLockAndReevaluationRecomputes() = runBlocking {
         repo.add(task)
         val first = request()
+        assertTrue(repo.hasPendingWork())
         assertEquals(1L, saved().revision)
         assertEquals(DifficultySource.AI_OFFLINE, saved().difficultySource)
         repo.edit(saved().copy(title = "更正标题"))
@@ -103,10 +104,11 @@ class DoneRepositoryTest {
         assertEquals(DifficultySource.USER_MANUAL, saved().difficultySource)
         repo.reevaluate(task.id)
         finish(request())
+        assertFalse(repo.hasPendingWork())
         assertFalse(saved().difficultyLocked)
         assertEquals(MilestoneLevel.KEY_NODE, saved().milestoneLevel)
-        assertEquals(20 * 1.8 * 1.15, saved().taskRawScore, 1e-10)
-        assertEquals(saved().taskRawScore, summary().taskRawTotal, 1e-10)
+        assertEquals(28 * 1.36, saved().taskRawScore, 1e-10)
+        assertEquals(-90 * kotlin.math.expm1(-saved().taskRawScore / 90), summary().taskRawTotal, 1e-10)
         assertEquals(1, summary().doneCount)
     }
 
@@ -313,7 +315,7 @@ class DoneRepositoryTest {
         assertEquals(backup, BackupValidator.parse(backupJson.encodeToString(backup)))
     }
 
-    @Test fun chronologicalQueriesUseStableTiesAndTagsCombineAllSources() = runBlocking {
+    @Test fun chronologicalQueriesUseStableTiesAndRecentTagsOnlyIncludeRealUsage() = runBlocking {
         val session = FocusSession("c", day, FocusMode.STOPWATCH, " 数学 ", 0, 60, startedAt = 2, endedAt = 80)
         db.focusSessions().save(listOf(session, session.copy(id = "b", startedAt = 1, endedAt = 90),
             session.copy(id = "a", endedAt = 100), session.copy(id = "d", tag = "阅读")))
@@ -326,12 +328,14 @@ class DoneRepositoryTest {
         val habit = Habit(name = "写作", category = "学习", recordMode = RecordMode.MILESTONE, createdAt = 110)
         db.habits().save(listOf(habit, habit.copy(id = "h", name = "归档", isArchived = true),
             habit.copy(id = "blank", name = "\t　")))
-        assertEquals(listOf("写作", "数学", "实验", "阅读"), repo.recentTags.first())
+        assertEquals(listOf("实验", "数学", "阅读"), repo.recentTags.first())
         repo.hideTag(" 数学 ")
-        assertEquals(listOf("写作", "实验", "阅读"), repo.recentTags.first())
+        assertEquals(listOf("实验", "阅读"), repo.recentTags.first())
         assertEquals(" 数学 ", db.focusSessions().find("c")?.tag)
         db.habits().save((1..12).map { habit.copy(id = "h$it", name = "新$it", updatedAt = 200L + it) })
-        assertEquals((12 downTo 3).map { "新$it" }, repo.recentTags.first())
+        assertEquals(listOf("实验", "阅读"), repo.recentTags.first())
+        db.doneRecords().save((1..25).map { done.copy(id = "r$it", tag = "新$it", completedAt = 300L + it) })
+        assertEquals((25 downTo 1).map { "新$it" } + listOf("实验", "阅读"), repo.recentTags.first())
     }
 
     @Test fun hiddenTagsStayInHistoryAndJournalCombinesBothSourcesByTime() = runBlocking {

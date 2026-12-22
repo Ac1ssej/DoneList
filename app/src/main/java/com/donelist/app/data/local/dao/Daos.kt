@@ -79,6 +79,9 @@ interface DoneRecordDao {
     @Upsert
     suspend fun save(rows: List<DoneRecord>)
 
+    @Query("UPDATE done_records SET task_raw_score = :rawScore WHERE id = :id")
+    suspend fun updateTaskRawScore(id: String, rawScore: Double)
+
     @Query("DELETE FROM done_records")
     suspend fun clear()
 
@@ -178,6 +181,10 @@ interface DailySummaryDao {
     """)
     suspend fun publish(day: String, text: String, source: SummarySource, fingerprint: String, now: Long)
 
+    @Query("""SELECT date_key FROM daily_summaries UNION SELECT date_key FROM done_records
+        UNION SELECT date_key FROM focus_sessions""")
+    suspend fun historyDays(): List<String>
+
     @Query("SELECT * FROM daily_summaries ORDER BY date_key")
     suspend fun all(): List<DailySummary>
 
@@ -186,6 +193,17 @@ interface DailySummaryDao {
 
     @Query("DELETE FROM daily_summaries")
     suspend fun clear()
+
+    @Query("""
+        UPDATE daily_summaries SET score_rules_version = :version, action_score = :score,
+            task_raw_total = :taskTotal, focus_total_seconds = :seconds,
+            focus_efficiency = :efficiency, focus_base_score = :base, done_count = :count
+        WHERE date_key = :dateKey
+    """)
+    suspend fun updateStatsPreservingTimestamp(
+        dateKey: String, version: Int, score: Int, taskTotal: Double, seconds: Long,
+        efficiency: Double, base: Double, count: Int
+    )
 
     @Query("""
         UPDATE daily_summaries SET score_rules_version = :version, action_score = :score,
@@ -250,11 +268,9 @@ interface TagHistoryDao {
         SELECT label FROM (
             SELECT trim(tag, $WHITESPACE) AS label, ended_at AS used FROM focus_sessions
             UNION ALL SELECT trim(tag, $WHITESPACE), completed_at FROM done_records
-            UNION ALL SELECT trim(tag, $WHITESPACE), updated_at FROM plan_items WHERE is_archived = 0
-            UNION ALL SELECT trim(name, $WHITESPACE), updated_at FROM habits WHERE is_archived = 0
         )
         WHERE label != '' AND label NOT IN (SELECT tag FROM hidden_tags)
-        GROUP BY label ORDER BY max(used) DESC, count(*) DESC, label LIMIT 10
+        GROUP BY label ORDER BY max(used) DESC, label
     """)
     fun recent(): Flow<List<String>>
 

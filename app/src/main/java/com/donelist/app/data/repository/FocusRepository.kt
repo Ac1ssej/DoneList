@@ -445,6 +445,7 @@ class FocusRepository(
             val updated = old.revised().withLinks(links).copy(planMatchLocked = true)
             db.focusSessions().save(listOf(updated))
             db.doneRecords().rebind(sessionId, updated.planItemId, updated.updatedAt, ids)
+            db.recalculateAfterLinkChange(updated.dateKey)
             updated
         } ?: return@withLock false
         bindingsChanged(row)
@@ -463,7 +464,10 @@ class FocusRepository(
                 val manual = links.map { it.copy(allocatedSeconds = allocations.getValue(it.planItemId),
                     allocationSource = AllocationSource.MANUAL) }
                 db.plans().saveLinks(manual)
-                old.revised().withLinks(manual).also { db.focusSessions().save(listOf(it)) }
+                old.revised().withLinks(manual).also {
+                    db.focusSessions().save(listOf(it))
+                    db.recalculateAfterLinkChange(it.dateKey)
+                }
             } ?: return@withLock false
             bindingsChanged(row)
             true
@@ -502,6 +506,8 @@ class FocusRepository(
         changed(saved.dateKey)
         true
     }
+
+    internal fun hasPendingWork() = pending.isNotEmpty()
 
     suspend fun cancelPending() {
         val jobs = analyses.coroutineContext.job.children.toList()

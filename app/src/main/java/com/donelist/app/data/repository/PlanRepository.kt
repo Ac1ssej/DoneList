@@ -167,6 +167,7 @@ class PlanRepository(
             dao.releaseLinks(it)
             dao.releaseRecords(it, now)
         }
+        val days = mutableSetOf<String>()
         for (id in affected) {
             val session = requireNotNull(db.focusSessions().find(id))
             val remaining = dao.linksForSession(id)
@@ -178,7 +179,9 @@ class PlanRepository(
                 extractionStatus = if (status == ExtractionStatus.PENDING) ExtractionStatus.DONE else status,
                 revision = session.revision + 1, updatedAt = maxOf(now, session.updatedAt + 1))
             db.focusSessions().save(listOf(updated))
+            days += session.dateKey
         }
         dao.deleteItems(items)
+        for (day in days) db.recalculateAfterLinkChange(day)
     }
 }

@@ -268,7 +268,7 @@ class FocusRepositoryTest {
         assertTrue(runCatching { add("00:00", "00:01", date.plusDays(1)) }.isFailure)
         assertEquals(3, changes)
         assertEquals(31260L, db.dailySummaries().all().single().focusTotalSeconds)
-        assertEquals(2, db.dailySummaries().all().single().scoreRulesVersion)
+        assertEquals(3, db.dailySummaries().all().single().scoreRulesVersion)
     }
 
     private fun enableOnline() { settings = settings.copy(aiApiKey = "test") }
@@ -315,7 +315,7 @@ class FocusRepositoryTest {
         }
         val stats = db.dailySummaries().all().single()
         assertEquals(2, stats.doneCount)
-        assertEquals(2, stats.scoreRulesVersion)
+        assertEquals(3, stats.scoreRulesVersion)
         assertEquals(ActionScoreEngine.calculate(records(), listOf(row)).actionScore, stats.actionScore)
         assertTrue(requests.tryReceive().isFailure)
         assertTrue(focus.saveReflection(id, "  "))
@@ -449,7 +449,7 @@ class FocusRepositoryTest {
         assertEquals(protected.title, independent.title)
         assertTrue(independent.userEdited && !independent.isAiExtracted)
         assertNull(independent.sourceFocusId)
-        assertEquals(independent.taskRawScore, db.dailySummaries().all().single().taskRawTotal, 1e-10)
+        assertEquals(-90 * kotlin.math.expm1(-independent.taskRawScore / 90), db.dailySummaries().all().single().taskRawTotal, 1e-10)
         assertEquals(independent, BackupValidator.parse(backup().exportJson()).data.doneRecords.single())
     }
 
@@ -516,6 +516,7 @@ class FocusRepositoryTest {
         val s = focus.addManualSession(LocalDate.parse(day), LocalTime.of(8,0), LocalTime.of(8,25),
             "研究","推导补码。实现接口",planItemId = item.id)
         val call = request()
+        assertTrue(focus.hasPendingWork())
         assertEquals(item.id, call.input.boundPlanItem?.id)
         assertTrue(call.input.candidatePlanItems.isEmpty())
         assertTrue(records().all { it.planItemId == item.id && "补码" in it.matchedSubstepsJson })
@@ -524,6 +525,7 @@ class FocusRepositoryTest {
         val summary = db.dailySummaries().all().single()
         focus.bindPlanItem(s.id, null)
         call.finish("旧评估")
+        assertFalse(focus.hasPendingWork())
         assertTrue(session().planMatchLocked && session().planItemId == null)
         assertEquals(ExtractionStatus.DONE, session().extractionStatus)
         assertEquals(protected, records().first { it.userEdited })
@@ -651,6 +653,65 @@ class FocusRepositoryTest {
         val b = a.copy(id = "b", code = "LA-1", title = "矩阵", substepsJson = """["矩阵"]""")
         db.plans().saveItems(listOf(b))
         return a to b
+    }
+
+    @Test fun weightedEstimatesAreScoreNeutralAndRealAllocationsRecalculateInsideWrites() = runBlocking {
+        val (first, second) = pair()
+        val a = first.copy(estimatedMinutes = 30, difficultyAnchor = 0.6)
+        val b = second.copy(estimatedMinutes = 90, difficultyAnchor = 2.0)
+        db.plans().saveItems(listOf(a, b))
+        val plans = PlanRepository(db, gate.mutex, { emptySet() }) {}
+        val ids = listOf(a.id, b.id)
+        val row = focus.addManualSession(LocalDate.parse(day), LocalTime.of(8,0), LocalTime.of(9,0),
+            "复习", planItemIds = ids)
+        suspend fun stats() = db.dailySummaries().find(day)!!
+        suspend fun links() = db.plans().linksForSession(row.id)
+        val before = stats()
+        assertEquals(60 * 1.135, before.focusBaseScore, 1e-10)
+        val initial = links()
+        plans.saveItem(a.copy(estimatedMinutes = 240))
+        assertTrue(focus.bindPlanItems(row.id, ids))
+        assertNotEquals(initial, links())
+        assertTrue(links().all { it.allocationSource == AllocationSource.WEIGHTED })
+        assertEquals(before.focusBaseScore, stats().focusBaseScore, 0.0)
+        assertEquals(before.actionScore, stats().actionScore)
+
+        assertTrue(focus.updateAllocations(row.id, session().revision, mapOf(a.id to 0, b.id to 3600)))
+        assertEquals(87.0, stats().focusBaseScore, 1e-10)
+        val manual = links()
+        for (source in listOf(AllocationSource.CHECKPOINT, AllocationSource.AI)) {
+            db.plans().saveLinks(listOf(manual[0].copy(allocationSource = AllocationSource.WEIGHTED),
+                manual[1].copy(allocationSource = source)))
+            assertEquals(2.0, db.sessionDifficulties(listOf(row)).getValue(row.id), 0.0)
+        }
+        db.plans().saveLinks(manual.map { it.copy(allocatedSeconds = 0) })
+        assertEquals(1.3, db.sessionDifficulties(listOf(row)).getValue(row.id), 1e-10)
+        db.plans().saveLinks(manual)
+        plans.saveItem(b.copy(difficultyAnchor = 1.0))
+        assertEquals(87.0, stats().focusBaseScore, 1e-10)
+        plans.deleteItem(b.id)
+        assertEquals(60 * 0.82, stats().focusBaseScore, 1e-10)
+        assertTrue(focus.bindPlanItems(row.id, emptyList()))
+        assertEquals(60.0, stats().focusBaseScore, 1e-10)
+    }
+
+    @Test fun linkChangesProtectLegacyDaysAndCreateMissingStatsAtomically() = runBlocking {
+        val (a, b) = pair()
+        val row = focus.addManualSession(LocalDate.parse(day), LocalTime.of(8,0), LocalTime.of(9,0), "研究")
+        val legacy = DailySummary(day, scoreRulesVersion = 2, actionScore = 77, focusTotalSeconds = 3600, updatedAt = 1)
+        db.dailySummaries().save(listOf(legacy))
+        assertTrue(focus.bindPlanItems(row.id, listOf(a.id, b.id)))
+        assertTrue(focus.updateAllocations(row.id, session().revision, mapOf(a.id to 1800, b.id to 1800)))
+        assertEquals(legacy, db.dailySummaries().find(day))
+        db.dailySummaries().clear()
+        assertTrue(focus.bindPlanItem(row.id, b.id))
+        assertEquals(3, db.dailySummaries().find(day)!!.scoreRulesVersion)
+        val before = session()
+        db.openHelper.writableDatabase.execSQL("""CREATE TRIGGER reject_stats BEFORE UPDATE OF action_score ON daily_summaries
+            BEGIN SELECT RAISE(ABORT, 'forced failure'); END""")
+        assertTrue(runCatching { focus.bindPlanItem(row.id, a.id) }.isFailure)
+        assertEquals(before, session())
+        assertEquals(b.id, db.plans().linksForSession(row.id).single().planItemId)
     }
 
     @Test fun lateSwitchPreservesUnassignedPrefixAndDueSwitchSettlesFirst() = runBlocking {

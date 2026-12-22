@@ -21,6 +21,9 @@ object ActionScoreEngine {
     private fun DoneRecord.difficulty() =
         difficultyScore.positive().coerceIn(C.DIFFICULTY_MIN, C.DIFFICULTY_MAX)
 
+    private fun compressed(d: Double) =
+        (1.0 + 0.45 * (d.coerceIn(C.DIFFICULTY_MIN, C.DIFFICULTY_MAX) - 1.0)).coerceIn(0.80, 1.45)
+
     private fun quantScore(group: List<DoneRecord>): Double {
         // Normalize before summing so even multiple Double.MAX_VALUE inputs have finite weights.
         val scale = group.maxOf { it.quantity.positive() }
@@ -35,19 +38,19 @@ object ActionScoreEngine {
         }
         if (weight == 0.0) return 0.0
         val multiplier = -C.QUANT_CAP * expm1(-C.QUANT_DECAY_K * (scale * weight))
-        return C.TASK_UNIT_WEIGHT * (weightedDifficulty / weight) * multiplier
+        return C.TASK_UNIT_WEIGHT * compressed(weightedDifficulty / weight) * multiplier
     }
 
     fun taskScore(record: DoneRecord): Double {
         if (record.recordMode != RecordMode.MILESTONE) return quantScore(listOf(record))
-        val factor = when (record.milestoneLevel) {
+        val minutes = when (record.milestoneLevel) {
             MilestoneLevel.EXPLORE -> C.MILESTONE_EXPLORE
             MilestoneLevel.HALFWAY -> C.MILESTONE_HALFWAY
             MilestoneLevel.KEY_NODE -> C.MILESTONE_KEY_NODE
             MilestoneLevel.BREAKTHROUGH -> C.MILESTONE_BREAKTHROUGH
             null -> 0.0
         }
-        return C.TASK_UNIT_WEIGHT * record.difficulty() * factor
+        return minutes * compressed(record.difficulty())
     }
 
     private fun FocusSession.seconds() =
@@ -72,29 +75,51 @@ object ActionScoreEngine {
         (objective * intensity(session)).coerceIn(C.EFFICIENCY_MIN, C.EFFICIENCY_MAX)
     }
 
-    fun calculate(records: List<DoneRecord>, sessions: List<FocusSession>): ActionScoreBreakdown {
-        val (linked, standalone) = records.partition { it.sourceFocusId != null }
-        val extracted = linked.groupBy { it.dateKey to it.sourceFocusId }.values.sumOf { group ->
-            -C.FOCUS_EXTRACT_CAP * expm1(-group.sumOf(::taskScore) / C.FOCUS_EXTRACT_CAP)
-        }
-        val (individual, grouped) = standalone.partition {
+    internal fun taskContribution(records: List<DoneRecord>): Double {
+        val (individual, grouped) = records.partition {
             it.habitId == null || it.recordMode == RecordMode.MILESTONE
         }
-        val tasks = extracted + individual.sumOf(::taskScore) + grouped
+        return individual.sumOf(::taskScore) + grouped
             .groupBy { Triple(it.dateKey, it.habitId, it.recordMode) }.values.sumOf(::quantScore)
+    }
+
+    private fun bonus(record: DoneRecord) = when (record.milestoneLevel) {
+        MilestoneLevel.EXPLORE -> C.BONUS_EXPLORE
+        MilestoneLevel.HALFWAY -> C.BONUS_HALFWAY
+        MilestoneLevel.KEY_NODE -> C.BONUS_KEY_NODE
+        MilestoneLevel.BREAKTHROUGH -> C.BONUS_BREAKTHROUGH
+        null -> 0.0
+    }
+
+    fun calculate(
+        records: List<DoneRecord>, sessions: List<FocusSession>, planDifficulties: Map<String, Double> = emptyMap()
+    ): ActionScoreBreakdown {
+        val (linked, standalone) = records.partition { it.sourceFocusId != null }
+        val extracted = linked.groupBy { it.dateKey to it.sourceFocusId }
+        val cap = C.V3_STANDALONE_CAP
+        var tasks = -cap * expm1(-taskContribution(standalone) / cap)
         var seconds = 0L
         var effective = 0.0
+        var base = 0.0
         for (session in sessions) {
             val duration = session.seconds()
             if (duration < C.MIN_VALID_FOCUS_SECONDS) continue
+            val outcomes = extracted[session.dateKey to session.id].orEmpty()
+            val difficulty = if (outcomes.isEmpty()) planDifficulties[session.id] ?: 1.0 else {
+                // Average deviations to keep identical outcomes bit-for-bit stable when split.
+                val first = outcomes.first().difficulty()
+                first + outcomes.sumOf { it.difficulty() - first } / outcomes.size
+            }
+            val efficiency = efficiency(session)
             seconds += duration
-            effective += duration * efficiency(session)
+            effective += duration * efficiency
+            base += duration / 60.0 * efficiency * compressed(difficulty)
+            tasks += outcomes.maxOfOrNull(::bonus) ?: 0.0
         }
         val efficiency = if (seconds == 0L) 1.0
             else (effective / seconds).coerceIn(C.DAILY_EFFICIENCY_MIN, C.DAILY_EFFICIENCY_MAX)
-        val base = C.FOCUS_BASE_CAP * -expm1(-effective / C.FOCUS_BASE_TAU_SECONDS)
-        val raw = tasks * efficiency + base
-        val score = (-C.DAILY_SCORE_MAX * expm1(-raw / C.DAILY_SCORE_TAU)).roundToInt()
+        val raw = base + tasks
+        val score = (-C.DAILY_SCORE_MAX * expm1(-raw / C.V3_DAILY_TAU_MINUTES)).roundToInt()
         return ActionScoreBreakdown(tasks, seconds, efficiency, base, raw, score.coerceIn(0, 100))
     }
 }

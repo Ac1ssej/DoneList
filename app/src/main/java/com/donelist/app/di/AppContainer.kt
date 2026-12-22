@@ -24,6 +24,7 @@ import com.donelist.app.data.local.prefs.ActiveFocusStore
 import com.donelist.app.data.local.prefs.UserPreferencesStore
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.sync.withLock
 
 class AppContainer(private val context: Context) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -67,6 +68,15 @@ class AppContainer(private val context: Context) {
     private fun onDataChanged() {
         backup.scheduleAutoBackup()
         refreshWidget()
+    }
+
+    suspend fun recalculateAllHistory(): Int = withContext(Dispatchers.IO) {
+        imports.mutex.withLock {
+            check(!imports.focusActive()) { "请先结束或重置当前专注后再重算" }
+            check(!focus.hasPendingWork() && !done.hasPendingWork()) { "AI 正在整理分析中，请稍候再试" }
+            backup.writePreActionSnapshotUnlocked("pre_recalc_", 3)
+            done.recalculateAllHistory()
+        }
     }
 
     private suspend fun cancelPendingTasks() {
