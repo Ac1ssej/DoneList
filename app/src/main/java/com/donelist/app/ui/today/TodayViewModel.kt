@@ -33,6 +33,25 @@ class TodayViewModel(application: Application) : AndroidViewModel(application) {
     val notices = messages.receiveAsFlow()
     val transferring = MutableStateFlow(false)
 
+    fun recalculateAllHistory() {
+        if (!transferring.compareAndSet(false, true)) return
+        submit {
+            try {
+                val days = container.recalculateAllHistory()
+                messages.send("已按 v3 重算 $days 天行动力")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                messages.send(when (e.message) {
+                    "请先结束或重置当前专注后再重算", "AI 正在整理分析中，请稍候再试" -> e.message!!
+                    else -> "重算失败，请检查快照与存储空间"
+                })
+            } finally {
+                transferring.value = false
+            }
+        }
+    }
+
     fun transfer(uri: Uri, mode: ImportMode? = null) {
         if (!transferring.compareAndSet(false, true)) return
         submit {

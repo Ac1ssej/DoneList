@@ -152,7 +152,7 @@ object BackupValidator {
             else require(quantity != null && milestoneLevel == null)
             require(difficultyScore in C.DIFFICULTY_MIN..C.DIFFICULTY_MAX)
             require(difficultyReason.codePointCount(0, difficultyReason.length) <= 40)
-            require(taskRawScore in 0.0..(C.TASK_UNIT_WEIGHT * C.DIFFICULTY_MAX * C.QUANT_CAP))
+            require(taskRawScore in 0.0..66.0)
             require(revision > 0 && completedAt >= 0 && updatedAt >= 0)
         }
         for (session in focusSessions) with(session) {
@@ -171,10 +171,11 @@ object BackupValidator {
         }
         for (summary in dailySummaries) with(summary) {
             date(dateKey)
-            require(scoreRulesVersion > 0 && actionScore in 0..100 && doneCount >= 0)
+            require(scoreRulesVersion in 1..3 && actionScore in 0..100 && doneCount >= 0)
             require(taskRawTotal.isFinite() && taskRawTotal >= 0 && focusTotalSeconds >= 0)
             require(focusEfficiency in C.DAILY_EFFICIENCY_MIN..C.DAILY_EFFICIENCY_MAX)
-            require(focusBaseScore in 0.0..C.FOCUS_BASE_CAP && updatedAt >= 0)
+            require(focusBaseScore.isFinite() && focusBaseScore >= 0.0 && updatedAt >= 0)
+            if (scoreRulesVersion <= 2) require(focusBaseScore <= 30.0)
             require(lastRecordFingerprint.isEmpty() || fingerprint.matches(lastRecordFingerprint))
         }
         for (log in streakShieldLogs) {

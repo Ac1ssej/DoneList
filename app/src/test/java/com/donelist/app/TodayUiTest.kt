@@ -74,6 +74,14 @@ class TodayUiTest {
             assertEquals("算法", record.tag)
             assertEquals("先看约束", record.feynmanReflection)
         }
+        onNodeWithText("难度", substring = true).assertExists()
+        onNodeWithText("+", substring = true).assertDoesNotExist()
+        onNodeWithText("每日刷题").performScrollTo().performClick()
+        waitFor("编辑记录")
+        runOnUiThread { activity.onNewIntent(android.content.Intent().putExtra(MainActivity.QUICK_ADD, true)) }
+        waitFor("随手记")
+        onNodeWithTag("taskTitle").assert(!hasText("每日刷题"))
+        dismiss()
         onNodeWithText("每日刷题").performScrollTo().performClick()
         onNodeWithTag("taskTitle").performTextReplacement("刷题复盘")
         clickInDialog("保存记录")
@@ -107,6 +115,10 @@ class TodayUiTest {
         waitFor("离线")
         onNodeWithText("查看构成  ＋").performClick()
         onNodeWithText("行动力构成拆解").assertExists()
+        for (label in listOf("专注等效分钟", "成果与随手记等效分钟", "总等效分钟")) {
+            onNodeWithText(label, substring = true).assertExists()
+        }
+        onNodeWithText("最高 30 分", substring = true).assertDoesNotExist()
         Unit
     }
 
@@ -131,7 +143,16 @@ class TodayUiTest {
         onNodeWithText("自动本地快照").performScrollTo().assertIsDisplayed()
         onNodeWithText("导出 JSON").performScrollTo().assertIsEnabled()
         onNodeWithText("导入 JSON").assertIsEnabled()
-        onNodeWithContentDescription("返回").performClick()
+        clickInDialog("按 v3 重算历史行动力")
+        waitFor("按 v3 重算全部历史行动力？")
+        onNodeWithText("确认重算").performClick()
+        waitFor("已按 v3 重算 2 天行动力")
+        assertTrue(runBlocking { container.backup.snapshots().any { it.name.startsWith("pre_recalc_") } })
+        runOnUiThread { activity.onNewIntent(android.content.Intent().putExtra(MainActivity.QUICK_ADD, true)) }
+        waitFor("随手记")
+        onNodeWithTag("taskTitle").assert(!hasText("复现实验"))
+        onNodeWithText("设置与数据").assertDoesNotExist()
+        dismiss()
         onNodeWithText("专注").performClick()
         onNodeWithText("25:00").assertIsDisplayed()
         onNodeWithText("番茄").assertDoesNotExist()
@@ -218,13 +239,21 @@ class TodayUiTest {
             app.container.done.archive(habit.id)
         }
         onNodeWithText("回顾").performClick()
-        onNodeWithContentDescription("上个月").performClick()
-        onNodeWithText("今天").performClick()
-        if (YearMonth.from(past) != YearMonth.from(today)) onNodeWithContentDescription("上个月").performClick()
-        val date = "$past，行动力 21"
+        fun waitForMonth(day: LocalDate) = waitFor("${day.year} 年 ${day.monthValue} 月")
+        fun previousMonth() {
+            onNodeWithContentDescription("上个月").performSemanticsAction(SemanticsActions.OnClick)
+            waitForMonth(today.minusMonths(1))
+        }
+        waitForMonth(today)
+        previousMonth()
+        onNodeWithText("今天").performSemanticsAction(SemanticsActions.OnClick)
+        waitForMonth(today)
+        if (YearMonth.from(past) != YearMonth.from(today)) previousMonth()
+        assertEquals(7, runBlocking { app.container.database.dailySummaries().find(past.toString())!!.actionScore })
+        val date = "$past，行动力 7"
         waitUntil(5000) { onAllNodesWithContentDescription(date).fetchSemanticsNodes().isNotEmpty() }
         onNodeWithContentDescription(date).performSemanticsAction(SemanticsActions.OnClick)
-        waitFor("行动力  21")
+        waitFor("行动力  7")
         val calendar = onNode(hasScrollToIndexAction())
         calendar.performScrollToNode(hasText("＋  补记"))
         onNodeWithText("＋  补记").performScrollTo().performClick()
@@ -385,9 +414,12 @@ class TodayUiTest {
         clickInDialog("不挂靠")
         select("挂靠计划项 · 不挂靠")
         clickInDialog("自动匹配")
-        waitFor("挂靠计划项 · 自动匹配")
+        waitFor("挂靠计划项 · 自动匹配（写心得后识别）")
         onNode(hasScrollToIndexAction()).performScrollToNode(hasText("A-1 · 补码A"))
         select("A-1 · 补码A")
+        onNodeWithTag("choice-${row.planItemId}").assertDoesNotExist()
+        onNodeWithText("已选 · A-1 · 补码A").assertExists()
+        clickInDialog("显示已完成项 (2)")
         onNodeWithTag("choice-${row.planItemId}").performSemanticsAction(SemanticsActions.OnClick)
         clickInDialog("B-1 · 补码B")
         clickInDialog("确认挂靠")
@@ -397,8 +429,8 @@ class TodayUiTest {
         clickInDialog("不挂靠")
         waitUntil(10000) { waitForIdle(); runBlocking { db.focusSessions().find(row.id)!!.planItemId == null } }
         onNodeWithText("蓝图").performClick()
-        waitFor("＋ 添加")
-        select("＋ 添加")
+        onNodeWithContentDescription("添加到蓝图").performClick()
+        select("手动添加任务")
         onNodeWithTag("planTitle").performTextInput("手算加法")
         onNodeWithTag("tag").performTextInput("硬件")
         clickInDialog("进阶校准")
@@ -420,8 +452,9 @@ class TodayUiTest {
         waitFor("最近一次 · 心得 · 321 ms · 2 次 · 超时，已回退")
         onNodeWithContentDescription("返回").performClick()
         onNodeWithText("蓝图").performClick()
-        waitFor("导入")
-        onNodeWithText("导入").performClick()
+        waitFor("帮我选")
+        onNodeWithContentDescription("添加到蓝图").performClick()
+        onNodeWithText("导入伴生 JSON").performClick()
         waitFor("粘贴文本")
         val raw = requireNotNull(javaClass.getResource("/finals.donelist.json")).readText()
         for (i in 1..2) {
@@ -435,7 +468,7 @@ class TodayUiTest {
         waitFor("确认导入（1 份轨道）")
         onNodeWithText("确认导入（1 份轨道）").assertIsEnabled()
         onNodeWithContentDescription("返回").performClick()
-        waitFor("＋ 添加")
+        waitFor("帮我选")
         onNodeWithText("今日").performClick()
         waitFor("已完成  3")
         Unit

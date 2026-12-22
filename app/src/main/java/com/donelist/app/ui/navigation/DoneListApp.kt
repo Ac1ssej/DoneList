@@ -2,7 +2,8 @@ package com.donelist.app.ui.navigation
 
 import android.content.*
 import androidx.compose.animation.*
-import androidx.compose.animation.core.tween
+import androidx.navigation.NavGraph.Companion.findStartDestination
+import androidx.navigation.NavBackStackEntry
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.graphics.luminance
 import androidx.core.view.WindowCompat
@@ -23,7 +24,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.compose.*
 import com.donelist.app.domain.model.ThemeMode
 import com.donelist.app.domain.model.ColorPalette
-import com.donelist.app.ui.theme.PalettePicker
+import com.donelist.app.ui.theme.*
 import com.donelist.app.ui.growth.GrowthMapScreen
 import com.donelist.app.ui.growth.GrowthScreen
 import com.donelist.app.ui.review.ReviewScreen
@@ -31,7 +32,6 @@ import com.donelist.app.ui.settings.SettingsScreen
 import com.donelist.app.ui.focus.FocusScreen
 import com.donelist.app.ui.blueprint.*
 import com.donelist.app.data.local.entity.PlanItem
-import com.donelist.app.ui.theme.DoneListTheme
 import com.donelist.app.ui.today.*
 import java.time.Clock
 import kotlinx.coroutines.delay
@@ -42,6 +42,14 @@ import java.util.Locale
 private enum class Tab(val label: String, val icon: ImageVector) {
     TODAY("今日", Icons.Outlined.CheckCircle), BLUEPRINT("蓝图", Icons.AutoMirrored.Outlined.AltRoute),
     FOCUS("专注", Icons.Outlined.Timer), REVIEW("回顾", Icons.Outlined.CalendarMonth), GROWTH("成长", Icons.Outlined.Spa)
+}
+
+data class FocusPrefill(val seq: Long, val item: PlanItem)
+
+private fun AnimatedContentTransitionScope<NavBackStackEntry>.direction(): Int {
+    val from = Tab.entries.indexOfFirst { it.name == initialState.destination.route }
+    val to = Tab.entries.indexOfFirst { it.name == targetState.destination.route }
+    return if (from < 0 || to < 0) 0 else to.compareTo(from)
 }
 
 @Composable
@@ -77,7 +85,15 @@ fun DoneListApp(resumeTick: Int, quickAdd: Int, vm: TodayViewModel = viewModel()
         })
         onDispose { context.unregisterReceiver(receiver) }
     }
-    var prefill by remember { mutableStateOf<PlanItem?>(null) }
+    fun navigateTab(target: Tab) {
+        nav.navigate(target.name) {
+            popUpTo(nav.graph.findStartDestination().id) { saveState = true }
+            launchSingleTop = true
+            restoreState = true
+        }
+    }
+    var seq by remember { mutableLongStateOf(0) }
+    var prefill by remember { mutableStateOf<FocusPrefill?>(null) }
     val importing = entry?.destination?.route == "blueprint_import"
     val map = entry?.destination?.route == "growth_map"
     var picking by remember { mutableStateOf(false) }
@@ -86,6 +102,7 @@ fun DoneListApp(resumeTick: Int, quickAdd: Int, vm: TodayViewModel = viewModel()
     LaunchedEffect(quickAdd) {
         if (quickAdd > 0) {
             nav.popBackStack(Tab.TODAY.name, false)
+            prefill = null
             picking = false
             adding = true
         }
@@ -141,12 +158,7 @@ fun DoneListApp(resumeTick: Int, quickAdd: Int, vm: TodayViewModel = viewModel()
                                 indicatorColor = MaterialTheme.colorScheme.primaryContainer,
                                 selectedIconColor = MaterialTheme.colorScheme.primary
                             ),
-                            onClick = {
-                                nav.navigate(item.name) {
-                                    popUpTo(Tab.TODAY.name)
-                                    launchSingleTop = true
-                                }
-                            }
+                            onClick = { navigateTab(item) }
                         )
                     }
                 }
@@ -158,19 +170,24 @@ fun DoneListApp(resumeTick: Int, quickAdd: Int, vm: TodayViewModel = viewModel()
             }
         ) { padding ->
             NavHost(nav, Tab.TODAY.name, Modifier.padding(padding),
-                enterTransition = { fadeIn(tween(220)) + slideInHorizontally(tween(220)) { it / 12 } },
-                popEnterTransition = { fadeIn(tween(220)) + slideInHorizontally(tween(220)) { -it / 12 } },
-                exitTransition = { fadeOut(tween(140)) }) {
+                enterTransition = {
+                    val sign = direction()
+                    EnterFade + slideInHorizontally(TabSlide) { sign * it / 5 }
+                },
+                exitTransition = {
+                    val sign = direction()
+                    ExitFade + slideOutHorizontally(TabSlide) { -sign * it / 5 }
+                }) {
                 composable(Tab.TODAY.name) {
-                    key(today) { TodayScreen(today.toString(), vm, adding) { adding = false } }
+                    key(today) { TodayScreen(today.toString(), vm, adding, quickAdd) { adding = false } }
                 }
                 composable(Tab.REVIEW.name) { ReviewScreen(today, vm) }
                 composable(Tab.GROWTH.name) { GrowthScreen(today, vm) { nav.navigate("growth_map") } }
                 composable("growth_map") { GrowthMapScreen(today, vm) { nav.popBackStack() } }
                 composable(Tab.BLUEPRINT.name) {
                     BlueprintScreen(today, vm, notices, lateNight, { nav.navigate("blueprint_import") }) { selected ->
-                        prefill = selected
-                        nav.navigate(Tab.FOCUS.name) { popUpTo(Tab.TODAY.name) }
+                        prefill = FocusPrefill(++seq, selected)
+                        navigateTab(Tab.FOCUS)
                     }
                 }
                 composable("blueprint_import") { BlueprintImportScreen(vm) { nav.popBackStack() } }

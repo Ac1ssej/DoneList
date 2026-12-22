@@ -3,7 +3,7 @@ package com.donelist.app.data.backup
 import com.donelist.app.data.local.DoneListDatabase
 import com.donelist.app.data.local.entity.*
 import com.donelist.app.data.local.prefs.UserPreferencesStore
-import com.donelist.app.domain.engine.ActionScoreConfig
+import com.donelist.app.data.repository.recalculate
 import com.donelist.app.domain.engine.ActionScoreEngine
 import com.donelist.app.domain.engine.StreakEngine
 import com.donelist.app.domain.engine.LogicalDay
@@ -72,9 +72,7 @@ class BackupRepository(
             val data = BackupValidator.parse(text, local?.habits.orEmpty().associate { it.id to it.name },
                 sessions, local?.unlockedLandmarks.orEmpty().map { it.nodeId }.toSet()).data
             synchronized(this@BackupRepository) { scheduled?.cancel() }
-            var stamp = clock.millis()
-            while (File(directory, "pre_import_$stamp.json").exists()) stamp++
-            writeSnapshot("pre_import_$stamp.json", 3, encode(before))
+            writePreActionSnapshot("pre_import_", 3, before)
             db.withTransaction { applyData(data, local, records, sessions) }
             withContext(NonCancellable) {
                 prefs.restore(data.preferences).also {
@@ -237,6 +235,18 @@ class BackupRepository(
         winners.forEach { summaries[it.dateKey] = it }
 
         if (local != null) {
+            // Only locally scored v3 days depend on plan links. Pure imports have no local day.
+            val scoredDays = local.dailySummaries.filter { it.scoreRulesVersion >= 3 }.mapTo(hashSetOf()) { it.dateKey }
+            val oldLinks = local.focusPlanLinks.groupBy { it.sessionId }
+            val oldAnchors = local.planItems.associate { it.id to it.difficultyAnchor }
+            val anchors = items.associate { it.id to it.difficultyAnchor }
+            fun inputs(rows: List<FocusPlanLink>?, difficulty: Map<String, Double>) = rows.orEmpty().associate {
+                it.planItemId to Triple(it.allocatedSeconds, it.allocationSource, difficulty[it.planItemId])
+            }
+            for ((id, row) in localFocus) {
+                if (row.dateKey in scoredDays && inputs(oldLinks[id], oldAnchors) != inputs(links[id], anchors))
+                    changed += row.dateKey
+            }
             val localDays = local.dailySummaries.mapTo(mutableSetOf()) { it.dateKey }.apply {
                 localRecords.values.forEach { add(it.dateKey) }
                 localFocus.values.forEach { add(it.dateKey) }
@@ -281,15 +291,7 @@ class BackupRepository(
             if (changed != null) {
                 if (day !in changed) continue
             } else if (old?.doneCount == tasks.size && old.focusTotalSeconds == seconds) continue
-            val stats = ActionScoreEngine.calculate(tasks, focus)
-            // Keep the winning text timestamp stable across repeated imports.
-            val updatedAt = old?.updatedAt ?: maxOf(
-                tasks.maxOfOrNull { it.updatedAt } ?: 0L, focus.maxOfOrNull { it.updatedAt } ?: 0L
-            )
-            if (old == null) dailySummaries().ensure(DailySummary(day, updatedAt = updatedAt))
-            dailySummaries().updateStats(day, ActionScoreConfig.SCORE_RULES_VERSION, stats.actionScore,
-                stats.taskRawTotal, stats.focusTotalSeconds, stats.focusEfficiency, stats.focusBaseScore,
-                tasks.size, updatedAt)
+            recalculate(day, tasks, focus, preserveTimestamp = true)
         }
         val previous = logs.associateBy { it.dateKey }
         val streak = StreakEngine.calculate(active, LogicalDay.today(cutoffHour, clock))
@@ -299,11 +301,29 @@ class BackupRepository(
         })
     }
 
+    /** Only for callers already holding coordinator.mutex. */
+    internal suspend fun writePreActionSnapshotUnlocked(prefix: String, keep: Int) {
+        writePreActionSnapshot(prefix, keep, readData())
+    }
+
+    private suspend fun writePreActionSnapshot(prefix: String, keep: Int, data: BackupData) {
+        val last = snapshotFiles(prefix).firstOrNull()?.nameWithoutExtension?.removePrefix(prefix)?.toLongOrNull()
+        val stamp = maxOf(clock.millis(), (last ?: -1L) + 1)
+        writeSnapshot(prefix, "$prefix$stamp.json", keep, encode(data))
+    }
+
+    private fun snapshotFiles(prefix: String): List<File> {
+        val pattern = when (prefix) {
+            "auto_" -> Regex("""auto_\d{4}-\d{2}-\d{2}\.json""")
+            "pre_import_", "pre_recalc_" -> Regex("""$prefix\d+\.json""")
+            else -> error("未知快照类型")
+        }
+        return directory.listFiles().orEmpty().filter { it.isFile && pattern.matches(it.name) }
+            .sortedWith(compareByDescending<File> { it.name.length }.thenByDescending { it.name })
+    }
+
     suspend fun snapshots(): List<File> = withContext(Dispatchers.IO) {
-        val files = directory.listFiles().orEmpty().filter { it.isFile && it.extension == "json" }
-            .sortedByDescending { it.name }
-        files.filter { it.name.startsWith("auto_") }.take(7) +
-            files.filter { it.name.startsWith("pre_import_") }.take(3)
+        snapshotFiles("auto_").take(7) + snapshotFiles("pre_import_").take(3) + snapshotFiles("pre_recalc_").take(3)
     }
 
     @Synchronized
@@ -325,12 +345,12 @@ class BackupRepository(
         coordinator.mutex.withLock {
             val data = readData()
             val day = LogicalDay.today(data.preferences.dayCutoffHour, clock).toString()
-            writeSnapshot("auto_$day.json", 7, encode(data))
+            writeSnapshot("auto_", "auto_$day.json", 7, encode(data))
             prefs.update { it.copy(lastAutoBackupDate = day) }
         }
     }
 
-    private suspend fun writeSnapshot(name: String, keep: Int, json: String) {
+    private suspend fun writeSnapshot(prefix: String, name: String, keep: Int, json: String) {
         directory.mkdirs()
         val temp = File(directory, "$name.tmp")
         val target = File(directory, name)
@@ -345,10 +365,7 @@ class BackupRepository(
         } finally {
             temp.delete()
         }
-        val pattern = if (name.startsWith("auto_")) Regex("""auto_\d{4}-\d{2}-\d{2}\.json""")
-            else Regex("""pre_import_\d+\.json""")
-        directory.listFiles().orEmpty().filter { it != target && pattern.matches(it.name) }
-            .sortedByDescending { it.name }.drop(keep - 1).forEach { it.delete() }
+        snapshotFiles(prefix).filter { it != target }.drop(keep - 1).forEach { it.delete() }
         snapshotRevision.update { it + 1 }
     }
 }

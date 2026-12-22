@@ -68,7 +68,8 @@ class FocusRepository(
         val now = clock()
         val timer = ActiveFocus(UUID.randomUUID().toString(), phase, mode, tag.trim(), planned,
             0, now.elapsed, now.wall, now.boot, true, 0, resets, now.wall,
-            planItemIds = ids, currentSegmentItemId = ids.singleOrNull(),
+            planItemIds = ids, currentSegmentItemId = ids.firstOrNull(),
+            currentSegmentStartElapsedSec = 0, switchedInSession = false,
             planItemId = ids.firstOrNull(), planMatchLocked = phase == Phase.FOCUS && (ids.isNotEmpty() || planMatchLocked),
             breakAfterFocus = mode == FocusMode.COUNTDOWN && (phase == Phase.BREAK || breakAfterFocus))
         store.save(timer)
@@ -129,7 +130,7 @@ class FocusRepository(
             ActiveFocus(row.id, Phase.FOCUS, row.mode, row.tag, row.actualSeconds + extraMinutes * 60,
                 row.actualSeconds, now.elapsed, now.wall, now.boot, true, row.pauseCount, row.resetCount, row.startedAt,
                 breakAfterFocus = lastBreakAfterFocus, planItemId = row.planItemId, planMatchLocked = row.planMatchLocked,
-                planItemIds = links.map { it.planItemId }, currentSegmentItemId = links.singleOrNull()?.planItemId,
+                planItemIds = links.map { it.planItemId }, currentSegmentItemId = links.firstOrNull()?.planItemId,
                 currentSegmentStartElapsedSec = row.actualSeconds, extendingExisting = true,
                 baseActualSeconds = row.actualSeconds, baseRevision = row.revision, baseLinks = links)
         } ?: return@withLock false
@@ -238,11 +239,15 @@ class FocusRepository(
         val weights = ids.map { byId[it]?.allocatedSeconds?.toDouble() ?: 0.0 }
         val baseline = if (base.size == timer.baseLinks.size) ids.map { byId[it]?.allocatedSeconds ?: 0 }
             else AllocationEngine.distribute(timer.baseActualSeconds, weights)
-        val delta = if (timer.extendingExisting && !timer.switchedInSession && timer.currentSegmentItemId == null) {
+        val delta = if (timer.extendingExisting && !timer.switchedInSession) {
             val shares = AllocationEngine.distribute(added, weights)
             ids.mapIndexed { i, id -> AllocationEngine.Allocation(id, shares[i], AllocationSource.WEIGHTED) }
-        } else AllocationEngine.settleTimer(added, ids, timer.closeSegment(seconds), timer.switchedInSession,
-            items.associateBy { it.id }, ids.associateWith { db.plans().seconds(it) })
+        } else {
+            // The default first selection becomes timing evidence only after a switch.
+            val checkpoints = if (!timer.switchedInSession && ids.size > 1) emptyList() else timer.closeSegment(seconds)
+            AllocationEngine.settleTimer(added, ids, checkpoints, timer.switchedInSession,
+                items.associateBy { it.id }, ids.associateWith { db.plans().seconds(it) })
+        }
         // If every original link disappeared, the newly selected items also absorb the unbound baseline.
         val unbound = if (base.isEmpty() && timer.baseActualSeconds > 0)
             AllocationEngine.distribute(timer.baseActualSeconds, delta.map { it.allocatedSeconds.toDouble() }) else null
@@ -445,6 +450,7 @@ class FocusRepository(
             val updated = old.revised().withLinks(links).copy(planMatchLocked = true)
             db.focusSessions().save(listOf(updated))
             db.doneRecords().rebind(sessionId, updated.planItemId, updated.updatedAt, ids)
+            db.recalculateAfterLinkChange(updated.dateKey)
             updated
         } ?: return@withLock false
         bindingsChanged(row)
@@ -452,22 +458,53 @@ class FocusRepository(
     }
 
     suspend fun updateAllocations(sessionId: String, expectedRevision: Long, allocations: Map<String, Int>): Boolean =
-        mutex.withLock {
-            if (extending(sessionId)) return@withLock false
-            val row = db.withTransaction {
-                val old = db.focusSessions().find(sessionId) ?: return@withTransaction null
+        commitReflectionPrompt(sessionId, expectedRevision, allocations)
+
+    suspend fun commitReflectionPrompt(
+        sessionId: String, expectedRevision: Long, allocations: Map<String, Int>? = null,
+        markDoneIds: List<String> = emptyList(), flowChoice: FlowState? = null, reflection: String? = null
+    ): Boolean = mutex.withLock {
+        if (extending(sessionId)) return@withLock false
+        val online = !reflection.isNullOrBlank() && ai.onlineEnabled()
+        val saved = try {
+            db.withTransaction {
+                val current = db.focusSessions().find(sessionId) ?: return@withTransaction null
+                if (current.revision != expectedRevision) return@withTransaction null
                 val links = db.plans().linksForSession(sessionId)
-                if (old.revision != expectedRevision || allocations.keys != links.map { it.planItemId }.toSet() ||
-                    allocations.values.any { it < 0 } || allocations.values.sumOf { it.toLong() } != old.actualSeconds.toLong())
-                    return@withTransaction null
-                val manual = links.map { it.copy(allocatedSeconds = allocations.getValue(it.planItemId),
-                    allocationSource = AllocationSource.MANUAL) }
-                db.plans().saveLinks(manual)
-                old.revised().withLinks(manual).also { db.focusSessions().save(listOf(it)) }
-            } ?: return@withLock false
-            bindingsChanged(row)
-            true
-        }
+                if (allocations != null) {
+                    if (allocations.keys != links.map { it.planItemId }.toSet() || allocations.values.any { it < 0 } ||
+                        allocations.values.sumOf { it.toLong() } != current.actualSeconds.toLong()) return@withTransaction null
+                    db.plans().saveLinks(links.map { it.copy(allocatedSeconds = allocations.getValue(it.planItemId),
+                        allocationSource = AllocationSource.MANUAL) })
+                }
+                var row = current.revised()
+                for (link in links) {
+                    if (link.planItemId in markDoneIds) db.plans().markDone(link.planItemId, row.updatedAt)
+                }
+                if (flowChoice != null) {
+                    val intensity = ActionScoreEngine.intensity(row.copy(flowState = flowChoice, intensityLocked = false,
+                        extractionStatus = ExtractionStatus.NONE))
+                    row = row.copy(flowState = flowChoice, aiIntensity = intensity,
+                        aiIntensityReason = "手动调整", intensityLocked = true)
+                }
+                when {
+                    reflection != null -> initialAnalysis(row.copy(reflection = reflection), online)
+                    flowChoice != null -> saveScored(row)
+                    else -> {
+                        db.focusSessions().save(listOf(row))
+                        db.recalculateAfterLinkChange(row.dateKey)
+                        row
+                    }
+                }
+            }
+        } catch (e: android.database.SQLException) {
+            android.util.Log.w("FocusRepository", "保存专注状态失败", e)
+            return@withLock false
+        } ?: return@withLock false
+        if (rating.value?.id == saved.id) rating.value = saved
+        publish(saved)
+        true
+    }
 
     private fun bindingsChanged(row: FocusSession) {
         pending.remove(row.id)?.cancel()
@@ -502,6 +539,8 @@ class FocusRepository(
         changed(saved.dateKey)
         true
     }
+
+    internal fun hasPendingWork() = pending.isNotEmpty()
 
     suspend fun cancelPending() {
         val jobs = analyses.coroutineContext.job.children.toList()

@@ -22,6 +22,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.donelist.app.data.local.entity.*
 import com.donelist.app.domain.model.*
+import com.donelist.app.ui.theme.*
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -37,7 +38,7 @@ internal val MilestoneLevel.label get() = when (this) {
 }
 
 @Composable
-fun TodayScreen(day: String, vm: TodayViewModel, adding: Boolean, closeAdd: () -> Unit) {
+fun TodayScreen(day: String, vm: TodayViewModel, adding: Boolean, quickAdd: Int, closeAdd: () -> Unit) {
     val catalog by vm.catalog.collectAsState()
     val labels = remember(catalog) { catalog?.second.orEmpty().associate { it.id to it.label } }
     val habits by vm.habits.collectAsState()
@@ -47,7 +48,8 @@ fun TodayScreen(day: String, vm: TodayViewModel, adding: Boolean, closeAdd: () -
     val refreshing by vm.done.refreshing(day).collectAsState()
     val focus by remember(day) { vm.done.focus(day) }.collectAsState(emptyList())
     val sessions = remember(focus) { focus.associateBy { it.id } }
-    var selected by remember { mutableStateOf<DoneRecord?>(null) }
+    val habitById = remember(habits) { habits.associateBy { it.id } }
+    var selected by remember(quickAdd) { mutableStateOf<DoneRecord?>(null) }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp, 12.dp, 16.dp, 100.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item { ScoreCard(summary) }
@@ -60,20 +62,24 @@ fun TodayScreen(day: String, vm: TodayViewModel, adding: Boolean, closeAdd: () -
             Text("点右下角的 ＋，记下今天做成的第一件事。", color = palette.onSurfaceVariant, style = type.bodyMedium)
         }
         items(records, key = { it.id }) { row ->
-            RecordCard(row, habits.find { it.id == row.habitId }, sessions[row.sourceFocusId], labels[row.planItemId]) { selected = row }
+            Box(Modifier.animateItem(placementSpec = SnappySpring())) {
+                RecordCard(row, habitById[row.habitId], sessions[row.sourceFocusId], labels[row.planItemId]) { selected = row }
+            }
         }
     }
-    if (adding || selected != null) RecordEditor(day, selected, vm) { selected = null; closeAdd() }
+    if (adding || selected != null) key(quickAdd, selected?.id) {
+        RecordEditor(day, selected, vm) { selected = null; closeAdd() }
+    }
 }
 
-internal fun <T> roll() = spring<T>(dampingRatio = 0.78f, stiffness = 260f)
+internal fun <T> roll() = SnappySpring<T>()
 
 @Composable
 internal fun Panel(click: (() -> Unit)? = null, content: @Composable ColumnScope.() -> Unit) {
     Surface(Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.large, color = palette.surface,
         border = BorderStroke(1.dp, palette.outlineVariant)) {
         val action = if (click == null) Modifier else Modifier.clickable(onClick = click)
-        Column(action.animateContentSize().padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp), content = content)
+        Column(action.animateContentSize(ExpandSpring()).padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp), content = content)
     }
 }
 
@@ -113,12 +119,15 @@ private fun ScoreCard(summary: DailySummary) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 HorizontalDivider()
                 Text("行动力构成拆解", style = type.titleMedium)
-                val raw = summary.taskRawTotal * summary.focusEfficiency + summary.focusBaseScore
-                Text("事项得分 × 综合利用率 ＋ 专注基础分", style = type.bodyMedium)
-                Text("${summary.taskRawTotal.fixed()} × ${summary.focusEfficiency.fixed()} + ${summary.focusBaseScore.fixed()} ≈ ${raw.fixed()}",
-                    color = ink, style = type.titleMedium)
-                Text("同一段专注的成果合并计分，单段上限 48 分。专注基础分最高 30 分。原始分按曲线折算为 ${summary.actionScore} / 100 分。",
-                    color = palette.onSurfaceVariant, style = type.bodyMedium)
+                if (summary.scoreRulesVersion >= 3) {
+                    Text("专注等效分钟  ${summary.focusBaseScore.fixed()}", style = type.bodyMedium)
+                    Text("成果与随手记等效分钟  ${summary.taskRawTotal.fixed()}", style = type.bodyMedium)
+                    Text("总等效分钟 ${(summary.focusBaseScore + summary.taskRawTotal).fixed()} → 行动力 ${summary.actionScore} 分",
+                        color = ink, style = type.titleMedium)
+                    Text("专注按利用率与难度折算。每段成果只取最高阶段，随手记贡献逐渐趋缓。", style = type.bodyMedium)
+                } else {
+                    Text("历史规则 v${summary.scoreRulesVersion} · 行动力 ${summary.actionScore} 分", color = ink)
+                }
             }
         }
     }
@@ -188,10 +197,7 @@ private fun SummaryCard(summary: DailySummary, busy: Boolean, vm: TodayViewModel
 @Composable
 internal fun RecordCard(record: DoneRecord, habit: Habit?, session: FocusSession?, planLabel: String? = null, click: () -> Unit) = with(record) {
     Panel(click) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(title, Modifier.weight(1f), style = type.titleMedium, fontWeight = FontWeight.SemiBold)
-            Text("+${taskRawScore.fixed()}", color = palette.primary, style = type.titleMedium)
-        }
+        Text(title, style = type.titleMedium, fontWeight = FontWeight.SemiBold)
         val amount = milestoneLevel?.label ?: "${quantity?.display().orEmpty()}$unitLabel"
         if (planLabel != null) BadgeText(planLabel)
         val time = LogicalDay.formatInstantTime(dateKey, completedAt)
@@ -201,7 +207,10 @@ internal fun RecordCard(record: DoneRecord, habit: Habit?, session: FocusSession
             BadgeText(listOf(range, label.ifBlank { session.tag }, if (userEdited) "已编辑" else "AI 提取")
                 .filter { it.isNotBlank() }.joinToString(" · "))
         } else if (label.isNotBlank()) BadgeText(label)
-        Text("$time   ·   $amount   ·   难度 ${difficultyScore.fixed()}", style = type.bodyMedium, color = palette.onSurfaceVariant)
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(time, style = type.bodyMedium, color = palette.onSurfaceVariant)
+            BadgeText("$amount · 难度 ${difficultyScore.fixed()}")
+        }
         if (habit?.minBaselineQuantity != null && habit.recordMode == recordMode &&
             habit.unitLabel == unitLabel && (quantity ?: 0.0) >= habit.minBaselineQuantity) {
             Text("✓  已达到微习惯底线", color = palette.primary, style = type.labelLarge)

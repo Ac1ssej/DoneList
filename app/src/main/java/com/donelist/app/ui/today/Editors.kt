@@ -67,7 +67,10 @@ internal fun TagField(tag: String, vm: TodayViewModel, required: Boolean = false
     var hiding by remember { mutableStateOf<String?>(null) }
     OutlinedTextField(tag, change, Modifier.fillMaxWidth().testTag("tag"), singleLine = true,
         label = { Text(if (required) "标签" else "标签（选填）") })
-    val matches = recent.filter { it.contains(tag.trim(), ignoreCase = true) }
+    val matches = remember(recent, tag) {
+        if (tag.isBlank()) recent.take(2)
+        else recent.asSequence().filter { it.contains(tag.trim(), ignoreCase = true) }.take(5).toList()
+    }
     if (matches.isNotEmpty()) Row(Modifier.horizontalScroll(rememberScrollState()),
         horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         matches.forEach { label ->

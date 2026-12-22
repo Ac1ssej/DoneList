@@ -57,9 +57,20 @@ class DeepSeekAiClient(
     ) { parseEvaluation(it, input.recordMode).sanitize(input) }
 
     override suspend fun generateDailySummary(context: SummaryContext) = request(
-        "总结", "用自然、简短的中文回顾当天成果、收获和专注效率，参考近七日均值与活跃天数。严格按照 orderIndex 与 timeRange 的时间先后顺序串联各段专注，严禁颠倒顺序。按 sourceFocusOrder 关联成果，结合 completedTime 回顾独立事项。仅依据真实记录和蓝图进展，不编造事实，不列待办。仅输出正文。",
+        "总结", """用自然、简短的中文回顾已完成的事项。只输出以下四段，每个标题必须另起一行、按序各出现一次，正文非空。
+            【今日总览】专注总时长、段数、平均利用率和行动力，仅写一行
+            【专注脉络】
+            · timeRange｜标签｜具体进展
+            【成果与进展】蓝图进展与独立完成摘要
+            【简评】结合近 7 日均值和投入状态客观复盘 1～2 句
+            逐段按 orderIndex 正序逐字保留 timeRange（含前日/次日），严禁颠倒、遗漏或合并专注段。
+            按 sourceFocusOrder 关联成果，结合 completedTime 回顾独立事项。仅依据真实记录和蓝图进展。
+            无专注时脉络写「· 今日以独立记录为主，无计时专注段。」不重复总览，不添加其他【】标题，不编造事实或待办。""".trimIndent(),
         context.payload(), 768
-    ) { SummaryGeneration(it, SummarySource.AI_ONLINE) }
+    ) {
+        val text = SummaryTemplate.validateAndNormalize(it, context) ?: throw Failure("格式错误", retry = true)
+        SummaryGeneration(text, SummarySource.AI_ONLINE)
+    }
 
     override suspend fun testConnection() = probe(preferences())
 

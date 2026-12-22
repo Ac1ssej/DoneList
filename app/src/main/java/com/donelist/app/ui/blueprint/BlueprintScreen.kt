@@ -14,7 +14,14 @@ import com.donelist.app.data.repository.*
 import com.donelist.app.domain.model.*
 import com.donelist.app.ui.today.*
 import java.time.LocalDate
-import android.widget.Toast
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.style.TextOverflow
+import com.donelist.app.ui.theme.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
@@ -25,7 +32,6 @@ import com.donelist.app.ui.focus.ManualSessionSheet
 import java.time.DayOfWeek
 import java.time.format.DateTimeFormatter
 import java.util.Locale
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import com.donelist.app.domain.engine.PlanRecommendationEngine
 import kotlinx.serialization.json.Json
@@ -45,16 +51,22 @@ fun BlueprintScreen(today: LocalDate, vm: TodayViewModel, notices: SnackbarHostS
     var manual by remember { mutableStateOf<PlanItem?>(null) }
     var deleting by remember { mutableStateOf<Pair<String, Boolean>?>(null) }
     val current = track?.takeIf { key -> week.plans.any { it.id == key } }
-    val plans = week.plans.filter { current == null || it.id == current }
-    val selected = week.items.filter { item -> plans.any { it.id == item.planId } && (energy == null || item.energyLevel == energy) }
-    val active = selected.filterNot { it.isArchived }
-    val progress = week.weekLinks.map { it.planItemId }.toSet() + week.weekDone.mapNotNull { it.planItemId }
+    val plans = remember(week.plans, current) { week.plans.filter { current == null || it.id == current } }
+    val selected = remember(week.items, plans, energy) {
+        week.items.filter { item -> plans.any { it.id == item.planId } && (energy == null || item.energyLevel == energy) }
+    }
+    val active = remember(selected) { selected.filterNot { it.isArchived } }
     val completed = active.count { it.externalStatus == PlanItemStatus.DONE }
-    val ongoing = active.count { it.id in progress && it.externalStatus == PlanItemStatus.PENDING }
     val hidden = vm.preferences.collectAsState().value?.hideCompletedBlueprint == true
-    val visible = active.filterNot { hidden && it.externalStatus == PlanItemStatus.DONE }
-    val collapsed = remember(monday) { mutableStateListOf<String>() }
-    val folded = remember(monday) { mutableStateListOf<Pair<String, String>>() }
+    val visible = remember(active, hidden) {
+        active.filterNot { hidden && it.externalStatus == PlanItemStatus.DONE }.groupBy { it.planId }
+    }
+    var collapsed by rememberSaveable(monday) { mutableStateOf(emptyList<String>()) }
+    var folded by rememberSaveable(monday) { mutableStateOf(emptyList<String>()) }
+    var info by remember { mutableStateOf<WeeklyPlan?>(null) }
+    var adding by remember { mutableStateOf(false) }
+    var more by remember { mutableStateOf(false) }
+    var filtering by remember { mutableStateOf(false) }
     var choosing by remember { mutableStateOf(false) }
     var showcase by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
@@ -69,12 +81,11 @@ fun BlueprintScreen(today: LocalDate, vm: TodayViewModel, notices: SnackbarHostS
         }
     }
     fun start(row: PlanItem) {
-        vm.submit {
-            if (vm.focus.active.first() != null) Toast.makeText(context, "请先结束当前专注", Toast.LENGTH_SHORT).show()
-            else { details = null; choosing = false; focus(row) }
-        }
+        details = null
+        choosing = false
+        focus(row)
     }
-    val ids = selected.map { it.id }.toSet()
+    val ids = remember(selected) { selected.map { it.id }.toSet() }
     val seconds = if (current == null && energy == null) week.totalSeconds else week.secondsFor(ids)
     val budget = if (energy == null) plans.sumOf { week.budget(it) } else active.sumOf { it.estimatedMinutes.toLong() }
     fun newTrack() {
@@ -83,41 +94,67 @@ fun BlueprintScreen(today: LocalDate, vm: TodayViewModel, notices: SnackbarHostS
     fun addTask(plan: WeeklyPlan? = plans.firstOrNull()) {
         if (plan == null) newTrack() else task = PlanItem(planId = plan.id, code = "", title = "", createdAt = 0)
     }
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    if (adding) AlertDialog(onDismissRequest = { adding = false }, title = { Text("添加到蓝图") },
+        text = { Column {
+            TextButton({ adding = false; addTask() }) { Text("手动添加任务") }
+            TextButton({ adding = false; openImport() }) { Text("导入伴生 JSON") }
+        } }, confirmButton = { TextButton({ adding = false }) { Text("取消") } })
+    info?.let { plan ->
+        AlertDialog(onDismissRequest = { info = null }, title = { Text(plan.sourceLabel) },
+            text = { Text(listOf(plan.weekTheme, plan.weeklyContext).filter { it.isNotBlank() }.joinToString("\n\n")
+                .ifBlank { "暂无本周背景" }, Modifier.verticalScroll(rememberScrollState())) },
+            confirmButton = { TextButton({ info = null }) { Text("关闭") } })
+    }
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)) {
         item {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                IconButton({ monday = monday.minusWeeks(1) }) { Icon(Icons.Outlined.ChevronLeft, "上一周") }
-                val format = DateTimeFormatter.ofPattern(if (monday.year == sunday.year) "MM.dd" else "yyyy.MM.dd")
-                Column(Modifier.clickable { monday = today.with(DayOfWeek.MONDAY) }.padding(4.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(monday.toString().replace('-', '.') + " – " + sunday.format(format), style = type.titleMedium)
-                    if (today !in monday..sunday) Text("回本周", style = type.labelSmall, color = palette.primary)
+            val format = remember { DateTimeFormatter.ofPattern("MM.dd") }
+            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
+                IconButton({ monday = monday.minusWeeks(1) }, Modifier.size(32.dp)) { Icon(Icons.Outlined.ChevronLeft, "上一周") }
+                Text("${monday.format(format)}–${sunday.format(format)}", Modifier.clickable(onClickLabel = "回本周") {
+                    monday = today.with(DayOfWeek.MONDAY)
+                }.padding(vertical = 10.dp).testTag("currentWeek"), style = type.labelLarge)
+                IconButton({ monday = monday.plusWeeks(1) }, Modifier.size(32.dp)) { Icon(Icons.Outlined.ChevronRight, "下一周") }
+                TextButton({ choosing = true }, Modifier.width(58.dp), contentPadding = PaddingValues(0.dp)) { Text("帮我选") }
+                TextButton({ showcase = true }, Modifier.width(46.dp), contentPadding = PaddingValues(0.dp)) { Text("战果") }
+                IconButton({ adding = true }, Modifier.size(36.dp)) { Icon(Icons.Outlined.Add, "添加到蓝图") }
+                Box {
+                    IconButton({ more = true }, Modifier.size(36.dp)) { Icon(Icons.Outlined.MoreHoriz, "蓝图菜单") }
+                    DropdownMenu(more, { more = false }) {
+                        val all = week.plans.all { it.id in collapsed }
+                        if (week.plans.isNotEmpty()) DropdownMenuItem({ Text(if (all) "全部展开" else "全部折叠") }, {
+                            collapsed = if (all) emptyList() else week.plans.map { it.id }
+                            folded = emptyList()
+                            more = false
+                        })
+                        DropdownMenuItem({ Text("复制伴生提示词") }, { more = false; context.copyPrompt() })
+                    }
                 }
-                IconButton({ monday = monday.plusWeeks(1) }) { Icon(Icons.Outlined.ChevronRight, "下一周") }
             }
             if (week.plans.isNotEmpty()) {
-                Choices(listOf("全部") + week.plans.map { it.sourceLabel }, week.plans.indexOfFirst { it.id == current } + 1) {
-                    track = week.plans.getOrNull(it - 1)?.id
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("已完成 $completed/${active.size} · 专注 %.1f/%.1fh".format(Locale.ROOT, seconds / 3600.0, budget / 60.0),
+                        Modifier.weight(1f), style = type.labelLarge, color = palette.primary)
+                    Text(if (hidden) "显示已完成 ($completed)" else "隐藏已完成", Modifier.clickable {
+                        vm.updatePreferences { it.copy(hideCompletedBlueprint = !hidden) }
+                    }.padding(vertical = 8.dp), style = type.labelLarge, color = palette.primary)
                 }
-                Choices(energyNames, energy?.ordinal ?: -1) {
-                    energy = EnergyLevel.entries[it].takeUnless { selectedEnergy -> selectedEnergy == energy }
-                }
-                FilterChip(hidden, { vm.updatePreferences { it.copy(hideCompletedBlueprint = !hidden) } },
-                    label = { Text(if (hidden) "显示已完成 ($completed)" else "隐藏已完成 ($completed)") })
-                Text("已完成 $completed · 进行中 $ongoing · 共 ${active.size} 项 · 本周专注 %.1f / 预算 %.1f h".format(Locale.ROOT,seconds/3600.0,budget/60.0),
-                    color = palette.primary, style = type.labelLarge)
-            }
-            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
-                TextButton(openImport) { Text("导入") }
-                FilledTonalButton({ addTask() }) { Text("＋ 添加") }
-                TextButton({ choosing = true }) { Text("帮我选") }
-                TextButton({ showcase = true }) { Text("战果") }
-                if (week.plans.size >= 2) {
-                    val all = week.plans.all { it.id in collapsed }
-                    TextButton({
-                        collapsed.clear()
-                        if (all) folded.clear() else collapsed.addAll(week.plans.map { it.id })
-                    }) { Text(if (all) "全部展开" else "全部折叠") }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.weight(1f)) {
+                        if (week.plans.size > 1) Choices(listOf("全部") + week.plans.map { it.sourceLabel },
+                            week.plans.indexOfFirst { it.id == current } + 1) { track = week.plans.getOrNull(it - 1)?.id }
+                    }
+                    Box {
+                        FilterChip(energy != null, { filtering = true }, label = { Text(energy?.let { energyNames[it.ordinal] } ?: "筛选") },
+                            leadingIcon = { Icon(Icons.Outlined.FilterList, null, Modifier.size(16.dp)) })
+                        DropdownMenu(filtering, { filtering = false }) {
+                            DropdownMenuItem({ Text("全部精力") }, { energy = null; filtering = false })
+                            EnergyLevel.entries.forEach { level ->
+                                DropdownMenuItem({ Text(energyNames[level.ordinal],
+                                    color = if (energy == level) palette.primary else palette.onSurface) },
+                                    { energy = level; filtering = false })
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -135,20 +172,20 @@ fun BlueprintScreen(today: LocalDate, vm: TodayViewModel, notices: SnackbarHostS
             val rowsInTrack = active.filter { it.planId == plan.id }
             item(key = plan.id) {
                 var menu by remember { mutableStateOf(false) }
-                var expanded by remember { mutableStateOf(false) }
+                val count = rowsInTrack.count { it.externalStatus == PlanItemStatus.DONE }
+                val duration = remember(week, selected) {
+                    week.secondsFor(selected.filter { it.planId == plan.id }.map { it.id }.toSet())
+                }
                 Row(Modifier.fillMaxWidth().clickable {
-                    if (!collapsed.remove(plan.id)) collapsed.add(plan.id)
+                    collapsed = if (closed) collapsed - plan.id else collapsed + plan.id
                 }.testTag("track-${plan.id}"), verticalAlignment = Alignment.CenterVertically) {
-                    Icon(if (closed) Icons.Outlined.ChevronRight else Icons.Outlined.ExpandMore, null)
-                    Column(Modifier.weight(1f)) {
-                        Text(plan.sourceLabel, style = type.titleLarge)
-                        if (closed) {
-                            val count = rowsInTrack.count { it.externalStatus == PlanItemStatus.DONE }
-                            val secondsInTrack = week.secondsFor(selected.filter { it.planId == plan.id }.map { it.id }.toSet())
-                            Text("已完成 $count/${rowsInTrack.size} · %.1fh".format(Locale.ROOT, secondsInTrack / 3600.0),
-                                style = type.labelMedium, color = palette.primary)
-                        }
-                    }
+                    FoldArrow(closed)
+                    Text(plan.sourceLabel, Modifier.weight(1f, fill = false), style = type.titleMedium, maxLines = 1,
+                        overflow = TextOverflow.Ellipsis)
+                    Text(" · $count/${rowsInTrack.size} · %.1fh".format(Locale.ROOT, duration / 3600.0),
+                        style = type.labelMedium, color = palette.primary)
+                    Spacer(Modifier.weight(.01f))
+                    IconButton({ info = plan }, Modifier.size(32.dp)) { Icon(Icons.Outlined.Info, "轨道背景", Modifier.size(16.dp)) }
                     Box {
                         IconButton({ menu = true }) { Icon(Icons.Outlined.MoreVert,"轨道菜单") }
                         DropdownMenu(menu,{ menu = false }) {
@@ -160,31 +197,37 @@ fun BlueprintScreen(today: LocalDate, vm: TodayViewModel, notices: SnackbarHostS
                         }
                     }
                 }
-                if (closed) return@item
-                if (plan.weekTheme.isNotBlank()) Text(plan.weekTheme, style = type.bodyMedium)
-                if (plan.weeklyContext.isNotBlank()) {
-                    TextButton({ expanded = !expanded }) { Text(if (expanded) "收起背景" else "查看本周背景") }
-                    if (expanded) Text(plan.weeklyContext, style = type.bodyMedium)
-                }
             }
             if (closed) continue
-            val groups = visible.filter { it.planId == plan.id }.groupBy { it.groupName }
+            val groups = visible[plan.id].orEmpty().groupBy { it.groupName }
+            val grouped = rowsInTrack.any { it.groupName.isNotBlank() }
+            val firstGroup = groups.keys.firstOrNull()
+            val lastGroup = groups.keys.lastOrNull()
             for ((name, rows) in groups) {
-                val group = plan.id to name
-                if (rowsInTrack.any { it.groupName.isNotBlank() }) {
-                    item {
-                        Row(Modifier.fillMaxWidth().clickable {
-                            if (!folded.remove(group)) folded.add(group)
-                        }.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Icon(if (group in folded) Icons.Outlined.ChevronRight else Icons.Outlined.ExpandMore, null)
+                val group = "${plan.id}:$name"
+                val shut = group in folded
+                if (grouped) {
+                    item(key = "group-$group") {
+                        val top = if (name == firstGroup) 16.dp else 0.dp
+                        val bottom = if (shut && name == lastGroup) 16.dp else 0.dp
+                        Row(Modifier.fillMaxWidth().animateItem(placementSpec = SnappySpring())
+                            .background(palette.surface, RoundedCornerShape(top, top, bottom, bottom)).clickable {
+                            folded = if (shut) folded - group else folded + group
+                        }.padding(vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
+                            FoldArrow(shut)
                             Text(name.ifBlank { "未分组" }, style = type.titleSmall)
                         }
                     }
-                    if (group in folded) continue
+                    if (shut) continue
                 }
                 items(rows, key = { "item-" + it.id }) { row ->
-                    PlanCard(row, week.focusedSeconds[row.id] ?: 0L, { toggle(row) }) {
-                        details = row.id
+                    val top = if (!grouped && row == rows.first()) 16.dp else 0.dp
+                    val bottom = if (name == lastGroup && row == rows.last()) 16.dp else 0.dp
+                    Column(Modifier.animateItem(placementSpec = SnappySpring())
+                        .background(palette.surface, RoundedCornerShape(top, top, bottom, bottom))) {
+                        PlanCard(row, week.focusedSeconds[row.id] ?: 0L, { toggle(row) }) { details = row.id }
+                        if (bottom == 0.dp) HorizontalDivider(Modifier.padding(start = 48.dp), thickness = 0.5.dp,
+                            color = palette.outlineVariant.copy(alpha = .55f))
                     }
                 }
             }
@@ -285,37 +328,51 @@ fun BlueprintScreen(today: LocalDate, vm: TodayViewModel, notices: SnackbarHostS
 }
 
 @Composable
+private fun FoldArrow(closed: Boolean) {
+    val angle by animateFloatAsState(if (closed) -90f else 0f, ExpandSpring(), label = "折叠")
+    Icon(Icons.Outlined.ExpandMore, null, Modifier.rotate(angle))
+}
+
+@Composable
 private fun PlanCard(row: PlanItem, seconds: Long, toggle: () -> Unit, open: () -> Unit) {
-    Panel(open) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            val done = row.externalStatus == PlanItemStatus.DONE
-            IconButton(toggle) {
-                Icon(if (done) Icons.Outlined.CheckCircle else Icons.Outlined.RadioButtonUnchecked,
-                    if (done) "标记「${row.label}」未完成" else "标记「${row.label}」已完成",
-                    tint = if (done) palette.primary else palette.outline)
-            }
-            Text(row.label, Modifier.weight(1f), style = type.titleMedium)
-            Text(row.statusText, style = type.labelSmall, color = palette.onSurfaceVariant)
+    val done = row.externalStatus == PlanItemStatus.DONE
+    val feedback = LocalHapticFeedback.current
+    val scale by animateFloatAsState(if (done) 1.12f else 1f, SnappySpring(), label = "勾选")
+    val ratio = seconds / (row.estimatedMinutes * 60f)
+    val ink = if (ratio > 1f) Color(0xff379b80) else palette.primary
+    Row(Modifier.fillMaxWidth().heightIn(min = 64.dp).clickable(onClick = open).padding(end = 14.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        IconButton({
+            feedback.performHapticFeedback(HapticFeedbackType.LongPress)
+            toggle()
+        }, Modifier.size(48.dp)) {
+            Icon(if (done) Icons.Outlined.CheckCircle else Icons.Outlined.RadioButtonUnchecked,
+                if (done) "标记「${row.label}」未完成" else "标记「${row.label}」已完成",
+                Modifier.scale(scale), tint = if (done) palette.primary else palette.outline)
         }
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            val ink = when (row.energyLevel) {
-                EnergyLevel.HIGH -> Color(0xffbb8735)
-                EnergyLevel.MEDIUM -> Color(0xff577bc5)
-                EnergyLevel.LOW -> Color(0xff409b84)
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(row.label, Modifier.weight(1f), style = type.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text("${seconds / 60}/${row.estimatedMinutes}m", style = type.labelMedium, color = ink)
             }
-            Text("● ", color = ink)
-            val priority = when (row.priority) {
-                PlanPriority.MUST -> "必做"
-                PlanPriority.OPTIONAL -> "选做"
-                else -> ""
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("●  ", style = type.labelSmall, color = when (row.energyLevel) {
+                    EnergyLevel.HIGH -> Color(0xffbb8735)
+                    EnergyLevel.MEDIUM -> Color(0xff577bc5)
+                    EnergyLevel.LOW -> Color(0xff409b84)
+                })
+                val priority = when (row.priority) {
+                    PlanPriority.MUST -> "必做"
+                    PlanPriority.OPTIONAL -> "选做"
+                    else -> ""
+                }
+                Text(listOf(priority, "难度 ${row.difficultyAnchor.fixed()}", row.externalNote)
+                    .filter { it.isNotBlank() }.joinToString(" · "), style = type.labelMedium,
+                    color = palette.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
-            Text(listOf(energyNames[row.energyLevel.ordinal],priority,row.tag,"难度 ${row.difficultyAnchor}",row.suggestedWindow)
-                .filter { it.isNotBlank() }.joinToString("  ·  "), style = type.labelLarge, color = palette.onSurfaceVariant)
+            LinearProgressIndicator(progress = { ratio.coerceAtMost(1f) },
+                modifier = Modifier.fillMaxWidth().height(2.dp), color = ink,
+                strokeCap = androidx.compose.ui.graphics.StrokeCap.Round, drawStopIndicator = {})
         }
-        if (row.externalNote.isNotBlank()) BadgeText(row.externalNote.take(24))
-        val ratio = seconds / (row.estimatedMinutes * 60f)
-        LinearProgressIndicator(progress = { ratio.coerceAtMost(1f) }, modifier = Modifier.fillMaxWidth(),
-            color = if (ratio > 1) Color(0xff379b80) else palette.primary)
-        Text("已专注 ${seconds / 60} / ${row.estimatedMinutes} min", style = type.labelMedium, color = palette.onSurfaceVariant)
     }
 }

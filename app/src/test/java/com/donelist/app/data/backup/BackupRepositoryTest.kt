@@ -5,6 +5,7 @@ import android.app.Application
 import androidx.room.Room
 import com.donelist.app.data.repository.*
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import com.donelist.app.data.ai.HybridAiRouter
 import com.donelist.app.data.repository.DoneRepository
 import com.donelist.app.domain.engine.RealtimeSummaryCoordinator
@@ -46,7 +47,7 @@ class BackupRepositoryTest {
         recordMode = RecordMode.QUANTIFIABLE, quantity = 1.0, completedAt = 2)
     private val session = FocusSession(dateKey = day, mode = FocusMode.STOPWATCH,
         plannedSeconds = 0, actualSeconds = 901, startedAt = 0, endedAt = 901000)
-    private val locked = DailySummary(day, summaryText = "手写总结", summarySource = SummarySource.USER_EDITED,
+    private val locked = DailySummary(day, scoreRulesVersion = 2, summaryText = "手写总结", summarySource = SummarySource.USER_EDITED,
         isUserLocked = true, pendingAiSuggestion = "建议", lastRecordFingerprint = "ab".repeat(16), updatedAt = 5)
     private val log = StreakShieldLog("2026-01-09", createdAt = 7)
     private val empty = BackupData(emptyList(), emptyList(), emptyList(), emptyList(), emptyList(), UserPreferences())
@@ -114,11 +115,11 @@ class BackupRepositoryTest {
             focusSessions = focus, dailySummaries = listOf(locked.copy(dateKey = "2026-01-01", actionScore = 100)))
         repository(Clock.offset(clock, Duration.ofDays(-2))).importJson(json(data), REPLACE_ALL)
         val history = doneRepo.growth(today).first()
-        // 12 regular days at 21, one split day at 28 and two focus-only days at 4 each.
-        assertEquals(288L, history.total)
+        // 12 regular days at 7, one split day at 9 and two focus-only days at 6 each.
+        assertEquals(105L, history.total)
         assertEquals(14, history.streak.activeDays)
-        assertEquals(498L, history.map.xp)
-        assertEquals(3, history.map.availableStamps)
+        assertEquals(315L, history.map.xp)
+        assertEquals(2, history.map.availableStamps)
         assertEquals("camp_start", history.map.stations.single { it.unlocked }.nodeId)
         assertEquals(14, history.streak.currentStreak)
         assertEquals(1, history.streak.shields)
@@ -128,12 +129,12 @@ class BackupRepositoryTest {
         assertTrue(history.weeks.all { it.size == 7 })
         assertNull(history.weeks.last()[4])
         assertEquals(today, history.weeks.last()[3]?.date)
-        assertEquals(28, history.weeks.last()[3]?.score)
+        assertEquals(9, history.weeks.last()[3]?.score)
         val january = doneRepo.month(YearMonth.from(today)).first().flatten().filterNotNull()
         assertEquals(31, january.size)
-        assertEquals(21, january.first().score)
-        assertEquals(4, january[2].score)
-        assertEquals(2, january[7].level)
+        assertEquals(7, january.first().score)
+        assertEquals(6, january[2].score)
+        assertEquals(1, january[7].level)
         assertEquals(january.take(8), history.weeks.flatten().filterNotNull().takeLast(8))
         assertEquals(900, doneRepo.focus("2026-01-03").first().single().actualSeconds)
         val trend = doneRepo.trend(habit.id, today).first()
@@ -209,8 +210,8 @@ class BackupRepositoryTest {
         val invalid = listOf(
             "", "{", "{}", text.replace(APP_PACKAGE, "wrong"),
             text.replace("backupSchemaVersion", "missing"),
-            text.replace("\"backupSchemaVersion\":4", "\"backupSchemaVersion\":\"2\""),
-            text.replace("\"backupSchemaVersion\":4", "\"backupSchemaVersion\":5"),
+            text.replace("\"backupSchemaVersion\":5", "\"backupSchemaVersion\":\"2\""),
+            text.replace("\"backupSchemaVersion\":5", "\"backupSchemaVersion\":6"),
             text.replace("focusSessions", "missing"), text.replace("QUANTIFIABLE", "UNKNOWN"),
             text.replace(day, "2026-02-30"), text.replace("\"quantity\":1.0", "\"quantity\":NaN"),
             text.replace("\"quantity\":1.0", "\"quantity\":\"1.0\""),
@@ -388,12 +389,120 @@ class BackupRepositoryTest {
         assertEquals(1, directory.listFiles()!!.size)
     }
 
+    @Test fun fourFrozenGenerationsMigrateToV5AndKeepConsistentOldScores() = runBlocking {
+        for ((index, version) in listOf("1.0.0", "2.0.0", "2.1.0", "2.2.0").withIndex()) {
+            val raw = requireNotNull(javaClass.getResource("/v$version.json")).readText()
+            assertTrue(raw.contains("\"backupSchemaVersion\":${index + 1}"))
+            val migrated = BackupValidator.parse(raw)
+            assertEquals(5, migrated.backupSchemaVersion)
+            assertEquals(version, migrated.appVersionName)
+            val old = migrated.data
+            if (version == "2.2.0") {
+                assertEquals(42, old.dailySummaries.single().actionScore)
+                assertEquals(2, old.dailySummaries.single().scoreRulesVersion)
+                assertEquals(listOf(AllocationSource.CHECKPOINT, AllocationSource.WEIGHTED, AllocationSource.MANUAL),
+                    old.focusPlanLinks.map { it.allocationSource })
+                assertEquals(2, old.weeklyPlans.size)
+                assertTrue(old.planItems.all { it.groupName.isNotBlank() })
+                assertEquals(1, old.doneRecords.count { it.sourceFocusId == null })
+                assertEquals(1, old.doneRecords.count { it.sourceFocusId != null })
+                assertTrue(old.dailySummaries.single().isUserLocked)
+            }
+            for (mode in ImportMode.entries) {
+                repo.importJson(json(empty), REPLACE_ALL)
+                repo.importJson(raw, mode)
+                val restored = exported()
+                assertEquals(old.doneRecords, restored.doneRecords)
+                assertEquals(old.focusSessions, restored.focusSessions)
+                assertEquals(old.focusPlanLinks, restored.focusPlanLinks)
+                assertEquals(old.planItems, restored.planItems)
+                assertEquals(old.hiddenTags, restored.hiddenTags)
+                if (version == "2.0.0") {
+                    // This original fixture reports zero records and seconds despite containing both.
+                    val repaired = restored.dailySummaries.single()
+                    assertEquals(3, repaired.scoreRulesVersion)
+                    assertEquals(1, repaired.doneCount)
+                    assertEquals(901L, repaired.focusTotalSeconds)
+                    assertEquals(old.dailySummaries.single().summaryText, repaired.summaryText)
+                } else assertEquals(old.dailySummaries, restored.dailySummaries)
+                repo.importJson(raw, MERGE_BY_UUID)
+                assertEquals(restored.dailySummaries, exported().dailySummaries)
+            }
+        }
+    }
+
+    @Test fun v5RejectsUnsupportedRulesAndBoundsScoresByVersion() {
+        fun input(version: Int, base: Double, tasks: Double = 0.0, single: Double = 66.0) =
+            json(sample.copy(dailySummaries = listOf(locked.copy(scoreRulesVersion = version,
+                focusBaseScore = base, taskRawTotal = tasks)), doneRecords = listOf(done.copy(taskRawScore = single))))
+        for (version in 1..2) {
+            BackupValidator.parse(input(version, 30.0))
+            assertTrue(runCatching { BackupValidator.parse(input(version, 30.01)) }.isFailure)
+        }
+        BackupValidator.parse(input(3, 450.0, 300.0))
+        for (bad in listOf(input(0, 0.0), input(4, 1.0), input(3, -0.1), input(3, 0.0, -1.0),
+            input(3, 0.0, single = 66.01), input(3, 123.4).replace("123.4", "1e400"),
+            input(3, 0.0, 123.4).replace("123.4", "1e400"))) {
+            assertTrue(runCatching { BackupValidator.parse(bad) }.isFailure)
+        }
+    }
+
+    @Test fun mergeDetectsLinkMembershipSourceSecondsAndDifficultyOnlyOnLocalV3Days() = runBlocking {
+        val doc = track("math", "A", "B")
+        val a = doc.items.first().copy(difficultyAnchor = 0.6)
+        val b = doc.items.last().copy(difficultyAnchor = 2.0)
+        val row = session.copy(actualSeconds = 3600, planItemId = a.id)
+        val left = FocusPlanLink(row.id, a.id, 3600)
+        val right = FocusPlanLink(row.id, b.id, 0, sortOrder = 1)
+        val base = empty.copy(weeklyPlans = listOf(doc.plan), planItems = listOf(a,b),
+            focusSessions = listOf(row), focusPlanLinks = listOf(left))
+        repo.importJson(json(base), REPLACE_ALL)
+        suspend fun checkBase(value: Double) {
+            val stats = exported().dailySummaries.single()
+            assertEquals(3, stats.scoreRulesVersion)
+            assertEquals(value, stats.focusBaseScore, 1e-10)
+            assertEquals(row.updatedAt, stats.updatedAt)
+        }
+        checkBase(49.2)
+        suspend fun merge(revision: Long, vararg links: FocusPlanLink) {
+            repo.importJson(json(base.copy(focusSessions = listOf(row.copy(updatedAt = row.updatedAt + revision)),
+                focusPlanLinks = links.toList())), MERGE_BY_UUID)
+        }
+        merge(1, left, right)
+        checkBase(68.1)
+        val manual = left.copy(allocationSource = AllocationSource.MANUAL)
+        merge(2, manual, right)
+        checkBase(49.2)
+        merge(3, manual.copy(allocatedSeconds = 0), right.copy(allocatedSeconds = 3600))
+        checkBase(87.0)
+        repo.importJson(json(empty.copy(weeklyPlans = listOf(doc.plan),
+            planItems = listOf(b.copy(updatedAt = b.updatedAt + 1, difficultyAnchor = 1.0)))), MERGE_BY_UUID)
+        checkBase(60.0)
+    }
+
+    @Test fun recalcRotationIsIndependentAndOnlyMatchesNumericSnapshotNames() = runBlocking {
+        val gate = BackupImportCoordinator({ false })
+        val backup = BackupRepository(db, prefs, folder.root, background, gate, "3.0.0", clock)
+        repeat(7) { repository(Clock.offset(clock, Duration.ofDays(it.toLong()))).saveAutoBackup() }
+        repeat(3) { backup.importJson(json(sample), MERGE_BY_UUID) }
+        val original = backup.snapshots().associateWith { it.readText() }
+        val unrelated = File(directory, "pre_recalc_manual.json").apply { writeText("keep") }
+        repeat(6) { gate.mutex.withLock { backup.writePreActionSnapshotUnlocked("pre_recalc_", 3) } }
+        val files = backup.snapshots()
+        assertEquals(13, files.size)
+        assertEquals(14, directory.listFiles()!!.size)
+        assertEquals("keep", unrelated.readText())
+        assertEquals((5 downTo 3).map { "pre_recalc_${clock.millis() + it}.json" }, files.takeLast(3).map { it.name })
+        assertEquals(original, files.take(10).associateWith { it.readText() })
+        files.forEach { BackupValidator.parse(it.readText()) }
+    }
+
     @Test fun frozenV1ExportMigratesAndReplacePreservesMatchingSnapshots() = runBlocking {
         // Captured from v1.0.0 BackupRepository.exportJson(), before adding any v2 model fields.
         val raw = requireNotNull(javaClass.getResource("/v1.0.0.json")).readText()
         assertFalse("sourceFocusId" in raw)
         val migrated = BackupValidator.parse(raw)
-        assertEquals(4, migrated.backupSchemaVersion)
+        assertEquals(5, migrated.backupSchemaVersion)
         val data = migrated.data
         val record = data.doneRecords.single()
         assertNull(record.sourceFocusId)
@@ -411,7 +520,7 @@ class BackupRepositoryTest {
         repo.importJson(json(data.copy(dailySummaries = listOf(old.copy(focusTotalSeconds = 900)))), REPLACE_ALL)
         val repaired = exported().dailySummaries.single()
         assertEquals(901L, repaired.focusTotalSeconds)
-        assertEquals(2, repaired.scoreRulesVersion)
+        assertEquals(3, repaired.scoreRulesVersion)
         assertEquals("手写总结", repaired.summaryText)
         val partial = raw.replace(Regex(""""habits":\[.*?]"""), """"habits":[]""")
         db.habits().save(listOf(data.habits.single().copy(name = "本地归档")))
@@ -436,10 +545,10 @@ class BackupRepositoryTest {
         val after = exported()
         val stats = after.dailySummaries.associateBy { it.dateKey }
         assertEquals(untouched.copy(summaryText = "更新正文", updatedAt = 8), stats[earlier])
-        assertEquals(2, stats[day]?.scoreRulesVersion)
+        assertEquals(3, stats[day]?.scoreRulesVersion)
         assertEquals(0, stats[day]?.actionScore)
         assertEquals(0, stats[day]?.doneCount)
-        assertEquals(2, stats[yesterday]?.scoreRulesVersion)
+        assertEquals(3, stats[yesterday]?.scoreRulesVersion)
         assertEquals(901L, stats[yesterday]?.focusTotalSeconds)
         assertEquals(1, stats[yesterday]?.doneCount)
         repo.importJson(json(moved), MERGE_BY_UUID)
@@ -636,7 +745,7 @@ class BackupRepositoryTest {
         val before = exported()
         assertEquals(2, before.weeklyPlans.size)
         assertEquals(sample.focusSessions, before.focusSessions)
-        assertTrue("复习" in db.tags().recent().first())
+        assertFalse("复习" in db.tags().recent().first())
         plans.commit(listOf(plans.preview(one.document)))
         assertEquals(1, notifications)
         assertEquals(before, exported())
@@ -688,7 +797,7 @@ class BackupRepositoryTest {
         val raw = requireNotNull(javaClass.getResource("/v2.1.0.json")).readText()
         assertFalse("focusPlanLinks" in raw)
         val backup = BackupValidator.parse(raw)
-        assertEquals(4, backup.backupSchemaVersion)
+        assertEquals(5, backup.backupSchemaVersion)
         assertEquals("2.1.0", backup.appVersionName)
         val data = backup.data
         assertEquals(UserPreferences(), data.preferences)
@@ -988,6 +1097,6 @@ class BackupRepositoryTest {
         repo.importJson(json(empty.copy(habits = listOf(habit), doneRecords = listOf(extra))), MERGE_BY_UUID)
         val mixed = exported().dailySummaries.single { it.dateKey == v1Day }
         assertEquals(2, mixed.doneCount)
-        assertEquals(2, mixed.scoreRulesVersion)
+        assertEquals(3, mixed.scoreRulesVersion)
     }
 }

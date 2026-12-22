@@ -110,6 +110,7 @@ private fun Habits(vm: TodayViewModel) {
 private fun Backups(vm: TodayViewModel) {
     val context = LocalContext.current
     val busy by vm.transferring.collectAsState()
+    var confirmRecalc by remember { mutableStateOf(false) }
     var source by remember { mutableStateOf<Uri?>(null) }
     val export = rememberLauncherForActivityResult(CreateDocument("application/json")) { uri -> uri?.let { vm.transfer(it) } }
     val open = rememberLauncherForActivityResult(OpenDocument()) { source = it }
@@ -131,7 +132,7 @@ private fun Backups(vm: TodayViewModel) {
         if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
         HorizontalDivider()
         Text("自动本地快照", style = type.titleMedium)
-        Text("保留最近 7 份按日快照和 3 份导入前快照。", style = type.bodyMedium, color = palette.onSurfaceVariant)
+        Text("保留最近 7 份按日快照，以及导入前、重算前快照各 3 份。", style = type.bodyMedium, color = palette.onSurfaceVariant)
         if (snapshots.isEmpty()) Text("暂无快照", style = type.bodyMedium)
         snapshots.forEach { file ->
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -145,7 +146,17 @@ private fun Backups(vm: TodayViewModel) {
                 TextButton(enabled = !busy, onClick = { source = Uri.fromFile(file) }) { Text("恢复") }
             }
         }
+        HorizontalDivider()
+        OutlinedButton({ confirmRecalc = true }, enabled = !busy) { Text("按 v3 重算历史行动力") }
     }
+    if (confirmRecalc) AlertDialog(onDismissRequest = { confirmRecalc = false },
+        title = { Text("按 v3 重算全部历史行动力？") },
+        text = { Text("重算前会保存本地快照。历史分数可能变化，手写总结、护盾记录和已解锁地标都会保留。") },
+        confirmButton = { Button({
+            confirmRecalc = false
+            vm.recalculateAllHistory()
+        }, enabled = !busy) { Text("确认重算") } },
+        dismissButton = { TextButton({ confirmRecalc = false }) { Text("取消") } })
     source?.let { uri ->
         fun apply(mode: ImportMode) {
             source = null

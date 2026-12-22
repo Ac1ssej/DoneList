@@ -36,7 +36,7 @@ internal class MilestoneUiScenarios(
         runBlocking(kotlinx.coroutines.Dispatchers.IO) { database.clearAllTables() }
         skipCompletedRepreviewsQueueAndDoesNotCreateEmptyTrack()
         compose.onNodeWithContentDescription("返回").performClick()
-        waitFor("＋ 添加")
+        waitFor("帮我选")
         compose.onNodeWithText("今日").performClick()
         quickRecordExplicitBindingAndOptOutShowCleanLabel()
         completionUndoFiltersFoldingCleanCodesAndTiredEmptyRecommendation()
@@ -128,19 +128,35 @@ internal class MilestoneUiScenarios(
         onNodeWithText(a.code, substring = true).assertDoesNotExist()
         onNodeWithText("外部", substring = true).assertDoesNotExist()
         onNodeWithContentDescription("下一周").performClick()
-        tap("回本周")
+        tag("currentWeek")
         waitFor(a.label)
+        onAllNodesWithText("0/60m").assertCountEquals(2)
+        onNodeWithText("已专注", substring = true).assertDoesNotExist()
+        tap("筛选")
+        tap("低耗能")
+        onNodeWithText(a.label).assertDoesNotExist()
+        tap("低耗能")
+        tap("全部精力")
         tap("高数")
+        tap("专注")
+        tap("蓝图")
+        waitFor("高数")
         onNodeWithText(a.label).assertDoesNotExist()
         tap("高数")
         waitFor(a.label)
         tag("track-p")
         onNodeWithText(a.label).assertDoesNotExist()
-        waitFor("已完成 0/2 · 0.0h")
+        tap("专注")
+        tap("蓝图")
+        waitFor(" · 0/2 · 0.0h")
+        onNodeWithText(a.label).assertDoesNotExist()
+        onAllNodesWithContentDescription("轨道菜单").assertCountEquals(2)
+        onNodeWithContentDescription("蓝图菜单").performClick()
         tap("全部折叠")
+        onNodeWithContentDescription("蓝图菜单").performClick()
         tap("全部展开")
         waitFor(a.label)
-        tap("隐藏已完成 (0)")
+        tap("隐藏已完成")
         waitFor("显示已完成 (0)")
         onNodeWithContentDescription("标记「${a.label}」已完成").performClick()
         waitFor("撤销")
@@ -154,7 +170,7 @@ internal class MilestoneUiScenarios(
         eventually { container.preferences.current().hideCompletedBlueprint }
         tap("显示已完成 (1)")
         waitFor(a.label)
-        waitFor("已完成")
+        onNodeWithContentDescription("标记「${a.label}」未完成").assertExists()
         tap("帮我选")
         tap("疲惫收尾")
         waitFor("暂时没有合适的任务，先休息一下吧。")
@@ -168,7 +184,9 @@ internal class MilestoneUiScenarios(
 
     private fun skipCompletedRepreviewsQueueAndDoesNotCreateEmptyTrack() = with(compose) {
         tap("蓝图")
-        tap("导入")
+        waitFor("帮我选")
+        onNodeWithContentDescription("添加到蓝图").performClick()
+        tap("导入伴生 JSON")
         fun append(key: String, status: String) {
             tap("粘贴文本")
             onNodeWithTag("planJson").performTextInput("""{"planSchemaVersion":1,"sourceKey":"$key",
@@ -193,7 +211,9 @@ internal class MilestoneUiScenarios(
         assertEquals("BB", imported.sourceKey)
         runBlocking { container.plans.deletePlan(imported.id) }
         assertTrue(runBlocking { container.preferences.current().skipCompletedOnImport })
-        tap("导入")
+        waitFor("帮我选")
+        onNodeWithContentDescription("添加到蓝图").performClick()
+        tap("导入伴生 JSON")
         waitFor("不导入已完成任务")
         onNodeWithTag("skipCompleted").assertIsOn()
         Unit
@@ -202,7 +222,8 @@ internal class MilestoneUiScenarios(
     private fun repeatedBlueprintPrefillSwitchExtensionAndCompletionUseOneSession() = with(compose) {
         seed()
         shadowOf(activity.application).grantPermissions(android.Manifest.permission.POST_NOTIFICATIONS)
-        for (item in listOf(a, b)) {
+        for (item in listOf(a, b, b)) {
+            onNodeWithTag("tag").performTextReplacement("待覆盖")
             tap("蓝图")
             waitFor(a.label)
             onNode(hasScrollToIndexAction()).performScrollToNode(hasText(item.label))
@@ -211,6 +232,8 @@ internal class MilestoneUiScenarios(
             waitFor("挂靠计划项 · ${item.label}")
             onNodeWithTag("tag").assertTextContains(item.tag)
         }
+        tap("倒计时")
+        tap("25m")
         tap("挂靠计划项 · ${b.label}")
         tag("choice-a")
         tap("确认挂靠")
@@ -219,8 +242,19 @@ internal class MilestoneUiScenarios(
         waitFor("暂停")
         val timer = runBlocking { container.activeFocus.current()!! }
         assertEquals(listOf("b", "a"), timer.planItemIds)
-        tap("切任务")
+        assertEquals("b", timer.currentSegmentItemId)
+        waitFor("＋ 追加")
+        onNodeWithTag("switch-b").assertIsNotEnabled()
+        tap("＋ 追加")
+        waitFor("暂无可选任务")
+        onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsActions.Dismiss)).onLast()
+            .performSemanticsAction(SemanticsActions.Dismiss)
+        tag("switch-a")
+        waitFor("切换至「${a.label}」？")
+        tap("仅切换")
+        eventually { container.activeFocus.current()?.currentSegmentItemId == "a" }
         tag("switch-b")
+        tap("仅切换")
         eventually { container.activeFocus.current()?.currentSegmentItemId == "b" }
         tap("暂停")
         waitFor("继续")
@@ -231,9 +265,8 @@ internal class MilestoneUiScenarios(
         }
         advance(300)
         waitFor("20:00")
-        tap("切任务")
-        tap("同时标记当前项已完成")
         tag("switch-a")
+        tap("标完成并切换")
         eventually { db.plans().item("b")!!.externalStatus == PlanItemStatus.DONE }
         advance(600)
         waitFor("15:00")
@@ -264,8 +297,8 @@ internal class MilestoneUiScenarios(
         }
         tap("专注")
         tap("＋ 补录")
-        waitUntil(10000) { onAllNodesWithText("挂靠计划项 · 自动匹配").fetchSemanticsNodes().size == 2 }
-        onAllNodesWithText("挂靠计划项 · 自动匹配").onLast().performSemanticsAction(SemanticsActions.OnClick)
+        waitUntil(10000) { onAllNodesWithText("挂靠计划项 · 自动匹配（写心得后识别）").fetchSemanticsNodes().size == 2 }
+        onAllNodesWithText("挂靠计划项 · 自动匹配（写心得后识别）").onLast().performSemanticsAction(SemanticsActions.OnClick)
         for (id in listOf("a", "b", "x1", "x2", "x3")) tag("choice-$id")
         onNodeWithTag("choice-x4").assertIsNotEnabled()
         for (id in listOf("x1", "x2", "x3")) tag("choice-$id")
@@ -318,7 +351,7 @@ internal class MilestoneUiScenarios(
         seed()
         onNodeWithContentDescription("随手记").performClick()
         onNodeWithTag("taskTitle").performTextInput("完成微积分")
-        tap("挂靠计划项 · 自动匹配")
+        tap("挂靠计划项 · 自动匹配（写心得后识别）")
         tag("choice-a")
         val before = System.currentTimeMillis()
         tap("保存记录")

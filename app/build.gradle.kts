@@ -22,12 +22,15 @@ android {
         applicationId = "com.donelist.app"
         minSdk = 29
         targetSdk = 34
-        versionCode = 4
-        versionName = "2.2.0"
+        versionCode = 5
+        versionName = "3.0.0"
     }
     buildTypes {
         debug { applicationIdSuffix = ".debug" }
         release {
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             // Without a configured keystore AGP produces an unsigned APK only.
             if (!releaseStore.isNullOrBlank()) {
                 signingConfig = signingConfigs.create("production") {
