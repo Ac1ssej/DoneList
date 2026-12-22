@@ -47,6 +47,14 @@ class DoneRepositoryTest {
     private val fallbacks = AtomicInteger()
     private var generate: suspend (SummaryContext) -> String = { "回顾 " + it.dateKey }
 
+    private fun mockSummary(context: SummaryContext, comment: String): String {
+        val timeline = context.focus.joinToString("\n") { "· ${it.timeRange}｜${it.tag}｜推进任务" }
+            .ifBlank { "· 今日以独立记录为主，无计时专注段。" }
+        return "${SummaryTemplate.overviewLine(context)}\n【专注脉络】\n$timeline\n【成果与进展】完成记录。\n【简评】$comment"
+    }
+
+    private suspend fun expected(comment: String, date: String = day) = mockSummary(summaries.context(date), comment)
+
     @Before fun setup() {
         db = Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(), DoneListDatabase::class.java)
             .allowMainThreadQueries().build()
@@ -58,7 +66,7 @@ class DoneRepositoryTest {
             }
             override suspend fun generateDailySummary(context: SummaryContext): SummaryGeneration {
                 calls.incrementAndGet()
-                return SummaryGeneration(generate(context), SummarySource.AI_ONLINE)
+                return SummaryGeneration(mockSummary(context, generate(context)), SummarySource.AI_ONLINE)
             }
         }
         val offline = object : AiEngine by OfflineAiEngine {
@@ -183,8 +191,8 @@ class DoneRepositoryTest {
         assertEquals(0, calls.get())
         withTimeout(7000) { joinAll(secondJob, replaced) }
         assertEquals(2, calls.get())
-        assertEquals("回顾 $day", summary().summaryText)
-        assertEquals("回顾 $second", db.dailySummaries().find(second)!!.summaryText)
+        assertEquals(expected("回顾 $day"), summary().summaryText)
+        assertEquals(expected("回顾 $second", second), db.dailySummaries().find(second)!!.summaryText)
         assertTrue(summary().lastRecordFingerprint.matches(Regex("[0-9a-f]{32}")))
         summaries.schedule(day).join()
         assertEquals(2, calls.get())
@@ -209,7 +217,7 @@ class DoneRepositoryTest {
         withTimeout(5000) { cancelled.await(); joinAll(old, latest) }
         assertTrue(old.isCancelled)
         assertEquals(0, fallbacks.get())
-        assertEquals("新总结", summary().summaryText)
+        assertEquals(expected("新总结"), summary().summaryText)
         assertFalse(repo.refreshing(day).value)
     }
 
@@ -227,7 +235,7 @@ class DoneRepositoryTest {
         assertEquals("", summary().lastRecordFingerprint)
         generate = { it.tasks.single().task.feynmanReflection }
         repo.refresh(day).join()
-        assertEquals("新收获", summary().summaryText)
+        assertEquals(expected("新收获"), summary().summaryText)
     }
 
     @Test fun handwrittenTextSurvivesStatsAutoManualAndEmptyDayThenSuggestionUnlocks() = runBlocking {
@@ -236,12 +244,12 @@ class DoneRepositoryTest {
         repo.edit(saved().copy(detailNote = "新进展"), 1.6)
         assertEquals("我的总结", summary().summaryText)
         summaries.schedule(day).join()
-        assertEquals("回顾 $day", summary().pendingAiSuggestion)
+        assertEquals(expected("回顾 $day"), summary().pendingAiSuggestion)
         generate = { "手动刷新建议" }
         repo.refresh(day).join()
         assertEquals("我的总结", summary().summaryText)
         assertEquals(SummarySource.USER_EDITED, summary().summarySource)
-        assertEquals("手动刷新建议", summary().pendingAiSuggestion)
+        assertEquals(expected("手动刷新建议"), summary().pendingAiSuggestion)
         repo.delete(task.id)
         repo.refresh(day).join()
         assertTrue(summary().isUserLocked)
@@ -250,10 +258,10 @@ class DoneRepositoryTest {
         repo.add(task, 1.0)
         repo.refresh(day).join()
         assertFalse(repo.acceptSuggestion(day, "过期建议"))
-        assertTrue(repo.acceptSuggestion(day, "手动刷新建议"))
+        assertTrue(repo.acceptSuggestion(day, expected("手动刷新建议")))
         assertFalse(summary().isUserLocked)
         assertNull(summary().pendingAiSuggestion)
-        assertEquals("手动刷新建议", summary().summaryText)
+        assertEquals(expected("手动刷新建议"), summary().summaryText)
         assertEquals(SummarySource.AI_ONLINE, summary().summarySource)
         repo.delete(task.id)
         repo.refresh(day).join()
@@ -420,7 +428,7 @@ class DoneRepositoryTest {
         val http = OkHttpClient.Builder().addInterceptor { chain ->
             chain.request().body!!.writeTo(buffer)
             Response.Builder().protocol(Protocol.HTTP_1_1).code(200).message("OK").request(chain.request())
-                .body("""{"choices":[{"finish_reason":"stop","message":{"content":"总结"}}]}""".toResponseBody()).build()
+                .body("""{"choices":[{"finish_reason":"stop","message":{"content":${JsonPrimitive(mockSummary(context, "总结"))}}}]}""".toResponseBody()).build()
         }.build()
         DeepSeekAiClient({ prefs }, http).generateDailySummary(context)
         val messages = Json.parseToJsonElement(buffer.readUtf8()).jsonObject.getValue("messages").jsonArray
@@ -460,6 +468,34 @@ class DoneRepositoryTest {
         }
         withTimeout(5000) { cancel.await() }
         assertTrue(old.isCompleted && next.isCompleted)
+    }
+
+    @Test fun completedUnlockedTaskRemainsEligibleAndAmbiguityIsComputedBeforeTruncation() = runBlocking {
+        prefs = UserPreferences()
+        val plan = WeeklyPlan(sourceKey = "s", sourceLabel = "科研", weekStart = day, weekEnd = day, createdAt = 1)
+        val other = plan.copy(id = "q", sourceKey = "q")
+        db.plans().save(listOf(plan, other))
+        val item = PlanItem(planId = plan.id, code = "X-1", title = "补码", tag = "计组", createdAt = 1)
+        val duplicate = item.copy(id = "z", planId = other.id, sortOrder = 100, title = "电路")
+        db.plans().saveItems(listOf(item, duplicate.copy(externalStatus = PlanItemStatus.DONE)))
+        assertTrue(repo.add(task.copy(tag = "计组")))
+        assertEquals(item.id, saved().planItemId)
+        assertFalse(saved().planMatchLocked)
+        db.plans().markDone(item.id, 2)
+        assertTrue(repo.edit(saved().copy(title = "听课")))
+        assertEquals(item.id, saved().planItemId)
+        db.plans().saveItems(listOf(duplicate) + (1..40).map {
+            item.copy(id = "f$it", code = "F-$it", tag = "其他", title = "阅读", priority = PlanPriority.MUST)
+        })
+        val prompts = db.plans().inputFor(saved()).candidatePlanItems
+        assertTrue(prompts.size <= 25)
+        assertTrue(prompts.none { it.id == duplicate.id })
+        val kept = prompts.single { it.id == item.id }
+        assertTrue(kept.ambiguousTag && kept.ambiguousCode)
+        assertNull(match(prompts, "X-1", "计组"))
+        assertEquals(item.id, match(prompts, "X-1 补码", "计组")?.id)
+        db.plans().saveItems(listOf(item.copy(isArchived = true)))
+        assertTrue(db.plans().inputFor(saved()).candidatePlanItems.none { it.id == item.id })
     }
 
     @Test fun standaloneTaskUsesActualTagAndDiscardsStalePlanEvaluation() = runBlocking {
@@ -528,5 +564,9 @@ class DoneRepositoryTest {
         assertEquals("积分、矩阵", context.focus.first().planTitle)
         assertFalse(a.code in context.payload())
         assertEquals(listOf(45L, 15L), context.weeklyPlans.single().items.map { it.minutes })
+        val text = OfflineAiEngine.generateDailySummary(context).text
+        assertEquals(text, SummaryTemplate.validateAndNormalize(text, context))
+        assertTrue(text.indexOf("前日 23:00–00:00") < text.indexOf("次日 00:00–01:00"))
+        assertTrue("积分、矩阵" in text && "前日 23:00 完成" in text && "次日 01:00 完成" in text)
     }
 }

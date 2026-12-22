@@ -19,6 +19,9 @@ class AiEngineTest {
         listOf(FocusInput(FocusMode.COUNTDOWN, "学习", 1801, FlowState.STEADY, 1.0,
             1, "08:00-08:30", "完成实验", 1.0, FocusSource.TIMER)), 45, 1.05, 25.0, 4)
 
+    private fun summary(timeline: String = "· 08:00-08:30｜学习｜完成实验", overview: String = "专注 99 小时") =
+        "【今日总览】$overview\n【专注脉络】\n$timeline\n【成果与进展】复现实验\n【简评】投入稳定。"
+
     private fun client(reply: (Interceptor.Chain) -> Pair<Int, String>): DeepSeekAiClient {
         val http = OkHttpClient.Builder().addInterceptor { chain ->
             val (code, body) = reply(chain)
@@ -43,6 +46,71 @@ class AiEngineTest {
         assertEquals(SummarySource.AI_OFFLINE, summary.source)
         listOf("复现实验", "统一数据划分", "30 分钟", "105%", "25 分", "4 天").forEach {
             assertTrue(summary.text, it in summary.text)
+        }
+    }
+
+    @Test fun overviewFloorsTheLongSumAndOfflineTextAlwaysHasExactlyFourSections() = runBlocking {
+        val first = context.focus.single()
+        fun withSeconds(vararg seconds: Int) = context.copy(focus = seconds.mapIndexed { index, value ->
+            first.copy(actualSeconds = value, orderIndex = index + 1)
+        })
+        fun line(vararg seconds: Int) = SummaryTemplate.overviewLine(withSeconds(*seconds))
+        assertEquals("【今日总览】专注 0 分钟｜完成 1 项记录｜行动力 45 分", line())
+        assertEquals(line(), line(59))
+        assertEquals("【今日总览】专注 3 分钟（2 段，平均利用率 105%）｜行动力 45 分", line(91, 89))
+        assertEquals("【今日总览】专注 1 小时（1 段，平均利用率 105%）｜行动力 45 分", line(3659))
+        assertEquals("【今日总览】专注 4 小时 30 分钟（3 段，平均利用率 105%）｜行动力 45 分",
+            line(5399, 5400, 5401))
+        assertTrue("1193046 小时 28 分钟" in line(Int.MAX_VALUE, Int.MAX_VALUE))
+        val solo = withSeconds()
+        val text = OfflineAiEngine.generateDailySummary(solo).text
+        assertTrue(text.startsWith(line() + "\n【专注脉络】\n· 今日以独立记录为主，无计时专注段。"))
+        assertTrue("08:30 完成「复现实验」" in text)
+        val notes = context.tasks.single().copy(task = input.copy(title = "复现\n【简评】", feynmanReflection = "【记录】"))
+        for (day in listOf(solo, withSeconds(91, 89), context.copy(tasks = emptyList()), context.copy(tasks = listOf(notes)))) {
+            val offline = OfflineAiEngine.generateDailySummary(day)
+            assertEquals(SummarySource.AI_OFFLINE, offline.source)
+            assertEquals(offline.text, SummaryTemplate.validateAndNormalize(offline.text, day))
+            assertEquals(4, offline.text.count { it == '【' })
+        }
+    }
+
+    @Test fun rejectsExtraInlineEmptyOrRepeatedHeadingsAndMissingTimeRanges() {
+        val good = summary()
+        for (bad in listOf("开头\n$good", good.replace("【专注脉络】", "【其他】"),
+            good.replace("【简评】", "【简评】【简评】"), good + "\n【建议】更多",
+            good.replace("【成果与进展】", "【今日总览】再来一次\n【成果与进展】"),
+            good.replace("\n【简评】", "【简评】"), good.replace("复现实验", "  "),
+            good.replace("投入稳定。", ""), summary(" "), summary(overview = ""),
+            summary(overview = "第一次\n第二次"), good.replace("08:00-08:30", "无") + "08:00-08:30",
+            good.replace("【成果与进展】", "【简评】").replace("【简评】投入", "【成果与进展】投入"))) {
+            assertNull(bad, SummaryTemplate.validateAndNormalize(bad, context))
+        }
+        val duplicate = context.copy(focus = context.focus + context.focus.single().copy(orderIndex = 2))
+        assertNull(SummaryTemplate.validateAndNormalize(good, duplicate))
+    }
+
+    @Test fun invalidSummaryRetriesOnceThenNormalizesOrFallsBackWithAllRangesInOrder() = runBlocking {
+        val first = context.focus.single().copy(timeRange = "前日 23:45–00:15")
+        val second = first.copy(timeRange = "23:30–次日 00:20", orderIndex = 2, actualSeconds = 3000)
+        val day = context.copy(focus = listOf(first, second))
+        val good = summary("· ${first.timeRange}｜复习\n· ${second.timeRange}｜整理")
+        var calls = 0
+        val retry = client { 200 to wrapped(if (++calls == 1) "自由格式" else good) }
+        val online = HybridAiRouter({ config }, retry).generateDailySummary(day)
+        assertEquals(2, calls)
+        assertEquals(SummarySource.AI_ONLINE, online.source)
+        assertEquals(good.replace("专注 99 小时", "专注 1 小时 20 分钟（2 段，平均利用率 105%）｜行动力 45 分"), online.text)
+        for (bad in listOf("格式跑偏", summary(first.timeRange), good.replace("前日 ", ""),
+            summary("· ${second.timeRange}\n· ${first.timeRange}"),
+            summary("· ${second.timeRange}\n· ${first.timeRange}\n· ${second.timeRange}"))) {
+            calls = 0
+            val remote = client { calls++; 200 to wrapped(bad) }
+            val result = HybridAiRouter({ config }, remote).generateDailySummary(day)
+            assertEquals(2, calls)
+            assertEquals("格式错误", remote.lastCall.value?.result)
+            assertEquals(OfflineAiEngine.generateDailySummary(day), result)
+            assertEquals(result.text, SummaryTemplate.validateAndNormalize(result.text, day))
         }
     }
 
@@ -85,8 +153,9 @@ class AiEngineTest {
         }
         response = 500 to "{}"
         assertEquals(SummarySource.AI_OFFLINE, ai.generateDailySummary(context).source)
-        response = 200 to wrapped("总结")
-        assertEquals(SummaryGeneration("总结", SummarySource.AI_ONLINE), ai.generateDailySummary(context))
+        response = 200 to wrapped(summary())
+        assertEquals(SummaryGeneration(summary(overview = "专注 30 分钟（1 段，平均利用率 105%）｜行动力 45 分"),
+            SummarySource.AI_ONLINE), ai.generateDailySummary(context))
         val before = calls
         prefs = config.copy(aiMode = AiMode.OFFLINE_ONLY)
         assertEquals(fallback, ai.evaluateTask(input))
@@ -132,7 +201,7 @@ class AiEngineTest {
         val remote = client {
             started.complete(it.call())
             release.await(5, java.util.concurrent.TimeUnit.SECONDS)
-            200 to wrapped("旧总结")
+            200 to wrapped(summary())
         }
         val ai = HybridAiRouter({ config }, remote)
         val pending = async { ai.generateDailySummary(context) }
@@ -255,6 +324,35 @@ class AiEngineTest {
         assertEquals(listOf("复习了线代", "计算了矩阵的行列式"), titles("复习了线代，并计算了矩阵的行列式。"))
     }
 
+    @Test fun fullReflectionMatchesOnlyOwnershipAndKeepsEvidenceStrict() = runBlocking {
+        val a = PlanItemPrompt("a", "LA-3", "", "线性代数", "矩阵", "数学", 1.3, "",
+            listOf("基础解系", "证明收敛性"), "")
+        val b = a.copy(id = "b", code = "CS-1", title = "补码", tag = "系统", substeps = listOf("ALU"))
+        suspend fun analyze(text: String, tag: String = "", plans: List<PlanItemPrompt> = listOf(a, b)) =
+            OfflineAiEngine.analyzeFocusReflection(reflection.copy(reflection = text, tag = tag, candidatePlanItems = plans))
+        for (text in listOf("矩阵", "基础解系有点卡壳", "没有证明收敛性", "明天证明收敛性", "LA-3")) {
+            val result = analyze(text)
+            assertEquals(text, a.id, result.matchedPlanItemId)
+            assertTrue(text, result.extractedTasks.isEmpty())
+            assertTrue(text, result.matchedSubsteps.isEmpty() && result.matchedSubstepsByItem.values.all { it.isEmpty() })
+        }
+        assertEquals(a.id, analyze("线性代数", plans = listOf(a, b.copy(group = "计组"))).matchedPlanItemId)
+        assertNull(analyze("线性代数").matchedPlanItemId)
+        assertEquals(b.id, analyze("线性代数", tag = " 系统 ").matchedPlanItemId)
+        assertEquals(a.id, analyze("基础解系", tag = "系统").matchedPlanItemId)
+        assertEquals(b.id, analyze("基础解系、补码", tag = "数学").matchedPlanItemId)
+        assertEquals(a.id, analyze("补码 LA-3", tag = "系统").matchedPlanItemId)
+        assertEquals(b.id, analyze("alu").matchedPlanItemId)
+        assertNull(analyze("VALUE LA-30").matchedPlanItemId)
+        val tied = listOf(a.copy(ambiguousCode = true), b.copy(code = a.code, ambiguousCode = true))
+        assertNull(analyze("LA-3", plans = tied).matchedPlanItemId)
+        assertEquals(b.id, analyze("LA-3 补码", plans = tied).matchedPlanItemId)
+        val mixed = analyze("基础解系还没完成。整理笔记。明天证明收敛性")
+        assertEquals(a.id, mixed.matchedPlanItemId)
+        assertEquals(listOf("整理笔记"), mixed.extractedTasks.map { it.title })
+        assertTrue(mixed.matchedSubsteps.isEmpty())
+    }
+
     @Test fun anchorAmbiguityLockAndStepEvidence() = runBlocking {
         val plan = PlanItemPrompt("p","LA-3","期末","数学","矩阵","线代",1.45,"",listOf("P39 补码","证明收敛性"),"")
         val both = listOf(plan,plan.copy(id = "b", code = "LA-30",title = "向量"))
@@ -324,6 +422,7 @@ class AiEngineTest {
         assertEquals("格式错误",info.result)
         assertFalse("local-test" in info.toString() || "private" in info.toString())
         assertEquals(512,bodies.last().getValue("max_tokens").jsonPrimitive.int)
+        reply = wrapped(summary())
         ai.generateDailySummary(context)
         assertEquals(768,bodies.last().getValue("max_tokens").jsonPrimitive.int)
     }

@@ -17,14 +17,17 @@ private fun hasCode(text: String, code: String) =
     Regex("(?<![a-zA-Z0-9_-])" + Regex.escape(code) + "(?![a-zA-Z0-9_-])", RegexOption.IGNORE_CASE).containsMatchIn(text)
 
 private fun PlanItemPrompt.rank(text: String, tag: String): Int {
-    val codeHit = code.isNotBlank() && hasCode(text,code)
-    val overlap = title.keywords().count { it in text.lowercase() }
-    return when {
-        codeHit && !ambiguousCode -> 10000
-        overlap > 0 -> (if (codeHit) 1000 else 10) + overlap
-        !ambiguousTag && tag.isNotBlank() && this.tag.normal() == tag.normal() -> 1
-        else -> 0
+    val codeHit = code.isNotBlank() && hasCode(text, code)
+    if (codeHit && !ambiguousCode) return 10000
+    fun String.hits() = keywords().count { word ->
+        if (word.first() in '一'..'龥') word in text else hasCode(text, word)
     }
+    val titleHits = title.hits()
+    if (titleHits > 0) return 200 + titleHits * 10 + if (codeHit) 50 else 0
+    val stepHits = substeps.joinToString(" ").hits()
+    if (stepHits > 0) return 100 + stepHits * 5
+    if (!ambiguousTag && tag.isNotBlank() && this.tag.normal() == tag.normal()) return 60
+    return if (group.hits() > 0) 40 else 0
 }
 
 internal fun match(plans: List<PlanItemPrompt>, text: String, tag: String): PlanItemPrompt? {
@@ -45,8 +48,8 @@ private fun PlanItem.prompt(label: String, full: Boolean) = PlanItemPrompt(
     if (full) externalNote else "", version = updatedAt, archived = isArchived, estimatedMinutes = estimatedMinutes
 )
 
-private suspend fun PlanDao.candidatePrompts(day: String, text: String, tag: String): List<PlanItemPrompt> {
-    val rows = candidates(day)
+private suspend fun PlanDao.candidatePrompts(day: String, text: String, tag: String, keepId: String?): List<PlanItemPrompt> {
+    val rows = candidates(day, keepId)
     if (rows.isEmpty()) return emptyList()
     val tracks = covering(day).associate { it.id to it.sourceLabel }
     val tags = rows.groupingBy { it.tag.normal() }.eachCount()
@@ -55,7 +58,8 @@ private suspend fun PlanDao.candidatePrompts(day: String, text: String, tag: Str
         val prompt = row.prompt(tracks.getValue(row.planId), false).copy(
             ambiguousTag = tags.getValue(row.tag.normal()) > 1, ambiguousCode = codes.getValue(row.code.normal()) > 1)
         Triple(prompt, prompt.rank(text, tag), row)
-    }.sortedWith(compareByDescending<Triple<PlanItemPrompt, Int, PlanItem>> { it.second }
+    }.sortedWith(compareByDescending<Triple<PlanItemPrompt, Int, PlanItem>> { it.first.id == keepId }
+        .thenByDescending { it.second }
         .thenByDescending { it.third.priority == PlanPriority.MUST }.thenBy { it.third.sortOrder }.thenBy { it.third.id })
     val selected = mutableListOf<PlanItemPrompt>()
     var size = 2
@@ -80,7 +84,7 @@ internal suspend fun PlanDao.inputFor(row: FocusSession, includeProgress: Boolea
         }
         return input.copy(boundPlanItem = bound.firstOrNull(), boundPlanItems = bound, planMatchLocked = true)
     }
-    return input.copy(candidatePlanItems = candidatePrompts(row.dateKey, row.reflection, row.tag))
+    return input.copy(candidatePlanItems = candidatePrompts(row.dateKey, row.reflection, row.tag, row.planItemId))
 }
 
 internal suspend fun PlanDao.inputFor(row: DoneRecord): TaskInput {
@@ -90,7 +94,7 @@ internal suspend fun PlanDao.inputFor(row: DoneRecord): TaskInput {
         val item = row.planItemId?.let { item(it) }
         return input.copy(boundPlanItem = item?.prompt(plan(item.planId)?.sourceLabel.orEmpty(), true))
     }
-    return input.copy(candidatePlanItems = candidatePrompts(row.dateKey, row.title + " " + row.detailNote, row.tag))
+    return input.copy(candidatePlanItems = candidatePrompts(row.dateKey, row.title + " " + row.detailNote, row.tag, row.planItemId))
 }
 
 private fun PlanItemPrompt?.clean(steps: List<String>) =

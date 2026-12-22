@@ -36,8 +36,9 @@ interface PlanDao {
     @Query("SELECT * FROM plan_items WHERE plan_id = :id ORDER BY sort_order, id")
     suspend fun children(id: String): List<PlanItem>
     @Query("""SELECT i.* FROM plan_items i JOIN weekly_plans p ON p.id=i.plan_id
-        WHERE :date BETWEEN p.week_start AND p.week_end AND i.is_archived=0""")
-    suspend fun candidates(date: String): List<PlanItem>
+        WHERE :date BETWEEN p.week_start AND p.week_end AND i.is_archived=0
+        AND (i.external_status='PENDING' OR i.id=:keepId)""")
+    suspend fun candidates(date: String, keepId: String? = null): List<PlanItem>
     @Query("""SELECT EXISTS(SELECT 1 FROM focus_plan_links WHERE plan_item_id=:id)
         OR EXISTS(SELECT 1 FROM focus_sessions WHERE plan_item_id=:id)
         OR EXISTS(SELECT 1 FROM done_records WHERE plan_item_id=:id)""")

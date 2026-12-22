@@ -144,7 +144,7 @@ object OfflineAiEngine : AiEngine {
         val phrases = achievements(text)
         val bound = input.bindings
         val primary = bound.firstOrNull() ?: if (input.planMatchLocked) null else
-            match(input.candidatePlanItems, phrases.joinToString(" "), input.tag)
+            match(input.candidatePlanItems, text + " " + phrases.joinToString(" "), input.tag)
         val assigned = phrases.map { phrase -> (match(bound, phrase, "") ?: primary) to phrase }
         val steps = assigned.groupBy({ it.first }, { it.second }).mapNotNull { (plan, rows) ->
             plan?.let { it.id to it.evidence(rows) }
@@ -166,34 +166,44 @@ object OfflineAiEngine : AiEngine {
 
     override suspend fun generateDailySummary(context: SummaryContext): SummaryGeneration = with(context) {
         val byFocus = tasks.groupBy { it.sourceFocusOrder }
+        // User-entered titles, tags and notes must not introduce extra template headings.
+        fun String.inline() = replace('【', '〔').replace('】', '〕').lines().joinToString(" ") { it.trim() }
         val text = buildString {
-            if (tasks.isNotEmpty()) append("今天完成了 ${tasks.size} 件事。")
-            for (session in focus) {
-                append("第${session.orderIndex}段 ${session.timeRange} ")
-                append(session.tag.ifBlank { "专注" })
-                append("，效率 ${(session.efficiencyFactor * 100).roundToInt()}%")
+            appendLine(SummaryTemplate.overviewLine(context))
+            appendLine("【专注脉络】")
+            if (focus.isEmpty()) appendLine("· 今日以独立记录为主，无计时专注段。")
+            for (session in focus.sortedBy { it.orderIndex }) {
+                append("· ${session.timeRange}｜${session.tag.inline().ifBlank { "专注" }}｜")
+                val plan = listOf(session.planCode, session.planTitle).filter { it.isNotBlank() }.joinToString(" ")
+                if (plan.isNotEmpty()) append("${plan.inline()} · ")
                 val linked = byFocus[session.orderIndex].orEmpty()
-                if (linked.isNotEmpty()) append("，完成了" + linked.joinToString("、") { "「${it.task.title}」" })
-                else if (session.reflection.isNotBlank()) append("，记下了「${session.reflection.limitChars(40)}」")
-                append("。")
+                if (linked.isNotEmpty()) append(linked.joinToString("、") { "「${it.task.title.inline()}」" })
+                else if (session.reflection.isNotBlank()) append(session.reflection.inline().limitChars(40))
+                else append("专注 ${session.actualSeconds / 60} 分钟")
+                appendLine("（利用率 ${(session.efficiencyFactor * 100).roundToInt()}%）")
             }
-            for (row in byFocus[null].orEmpty()) {
-                append("${row.completedTime} 完成「${row.task.title}」")
-                row.task.quantity?.let { append(" ${it.toString().removeSuffix(".0")}${row.task.unitLabel}") }
+            append("【成果与进展】")
+            val advanced = weeklyPlans.flatMap { it.items }
+            if (advanced.isNotEmpty()) {
+                append(advanced.joinToString("、", postfix = "。") {
+                    "${it.code.ifBlank { it.title }.inline()} 累计 ${it.minutes}/${it.estimatedMinutes} 分钟"
+                })
+            }
+            val independent = byFocus[null].orEmpty()
+            if (tasks.size > independent.size) append("专注中记录了 ${tasks.size - independent.size} 项成果。")
+            for (row in independent) {
+                append("${row.completedTime} 完成「${row.task.title.inline()}」")
+                row.task.quantity?.let { append(" ${it.toString().removeSuffix(".0")}${row.task.unitLabel.inline()}") }
                 append("。")
             }
             tasks.firstOrNull { it.task.feynmanReflection.isNotBlank() }?.let {
-                append("在「${it.task.title}」中记下了「${it.task.feynmanReflection}」。")
+                append("在「${it.task.title.inline()}」中记下了「${it.task.feynmanReflection.inline()}」。")
             }
-            val seconds = focus.sumOf { it.actualSeconds.toLong() }
-            if (seconds > 0) {
-                append("专注 ${seconds / 60} 分钟，时间利用率 ${(focusEfficiency * 100).roundToInt()}%。")
-            }
-            append("今日行动力 $actionScore 分，近 7 天日均 ${sevenDayAverage.roundToInt()} 分，活跃 $activeDays 天。")
-            val advanced = weeklyPlans.flatMap { it.items }
-            advanced.firstOrNull()?.let {
-                append("推进 ${advanced.size} 项蓝图任务（${it.code} 累计 ${it.minutes}/${it.estimatedMinutes} 分钟）。")
-            }
+            if (advanced.isEmpty() && tasks.isEmpty()) append("未记录具体成果。")
+            appendLine()
+            append("【简评】近 7 天行动力日均 ${sevenDayAverage.roundToInt()} 分，活跃 $activeDays 天。")
+            if (focus.isEmpty()) append("今天以独立记录为主。")
+            else append("今天的平均利用率为 ${(focusEfficiency * 100).roundToInt()}%。")
         }
         SummaryGeneration(text, SummarySource.AI_OFFLINE)
     }

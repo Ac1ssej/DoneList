@@ -219,6 +219,11 @@ internal class MilestoneUiScenarios(
         waitFor("暂停")
         val timer = runBlocking { container.activeFocus.current()!! }
         assertEquals(listOf("b", "a"), timer.planItemIds)
+        assertEquals("b", timer.currentSegmentItemId)
+        tap("切任务")
+        onNodeWithTag("switch-b").assertIsNotEnabled()
+        tag("switch-a")
+        eventually { container.activeFocus.current()?.currentSegmentItemId == "a" }
         tap("切任务")
         tag("switch-b")
         eventually { container.activeFocus.current()?.currentSegmentItemId == "b" }

@@ -559,6 +559,24 @@ class FocusRepositoryTest {
         assertFalse(timer.planMatchLocked)
     }
 
+    @Test fun autoCandidatesOmitCompletedItemsButKeepUnlockedPreviousMatchesOnReanalysis() = runBlocking {
+        val (a, b) = pair()
+        db.plans().markDone(b.id, 10)
+        assertEquals(listOf(a.id), db.plans().candidates(day).map { it.id })
+        val row = manual("今天很投入")
+        assertFalse(row.planMatchLocked)
+        assertEquals(a.id, row.planItemId)
+        assertTrue(records().isEmpty())
+        db.plans().markDone(a.id, 11)
+        assertTrue(db.plans().candidates(day).isEmpty())
+        assertEquals(listOf(a.id), db.plans().inputFor(row).candidatePlanItems.map { it.id })
+        assertTrue(focus.saveReflection(row.id, "今天很专注"))
+        assertEquals(a.id, session().planItemId)
+        assertTrue(focus.bindPlanItem(row.id, b.id))
+        assertEquals(b.id, db.plans().inputFor(session()).boundPlanItem!!.id)
+        assertEquals(PlanItemStatus.DONE, db.plans().item(b.id)!!.externalStatus)
+    }
+
     @Test fun fullSetIsMatchedBeforeTruncationAndSummaryContainsCumulativeProgress() = runBlocking {
         val item = installPlan()
         val extra = (1..40).map { item.copy(id = "x$it", code = "CS-X$it", title = "其他",
@@ -568,6 +586,7 @@ class FocusRepositoryTest {
         val row = manual("推导了 CS-4 的补码")
         val input = request().input
         assertEquals(item.id, input.candidatePlanItems.first().id)
+        assertTrue(input.candidatePlanItems.all { it.ambiguousTag })
         assertTrue(input.candidatePlanItems.size <= 25)
         assertTrue(kotlinx.serialization.json.Json.encodeToString(input.candidatePlanItems).toByteArray().size <= 16384)
         assertEquals(item.id, row.planItemId)
@@ -655,6 +674,121 @@ class FocusRepositoryTest {
         return a to b
     }
 
+    @Test fun promptCombinesManualTimeCompletionFlowAndBothAnalysisPassesAtOneRevision() = runBlocking {
+        val (a, b) = pair()
+        val unrelated = a.copy(id = "other", code = "CS-9")
+        db.plans().saveItems(listOf(unrelated))
+        focus.start(FocusMode.STOPWATCH, 0, "研究", planItemIds = listOf(a.id, b.id))
+        advance(901000)
+        focus.finish()
+        val initial = session()
+        val notifications = changes
+        enableOnline()
+        val split = mapOf(a.id to 301, b.id to 600)
+        val text = "推导补码 5 分钟，复习矩阵"
+        assertTrue(withTimeout(5000) {
+            focus.commitReflectionPrompt(initial.id, initial.revision, split,
+                listOf(a.id, a.id, unrelated.id, "missing"), FlowState.HIGH_FLOW, text)
+        })
+        val call = request()
+        val saved = session()
+        assertEquals(initial.revision + 1, saved.revision)
+        assertEquals(saved, focus.rating.value)
+        assertEquals(notifications + 1, changes)
+        assertEquals(PlanItemStatus.DONE, db.plans().item(a.id)!!.externalStatus)
+        assertEquals(PlanItemStatus.PENDING, db.plans().item(b.id)!!.externalStatus)
+        assertEquals(PlanItemStatus.PENDING, db.plans().item(unrelated.id)!!.externalStatus)
+        assertEquals(FlowState.HIGH_FLOW, saved.flowState)
+        assertTrue(saved.intensityLocked)
+        assertEquals(1.15, saved.efficiencyFactor, 0.0)
+        assertEquals(text, saved.reflection)
+        assertEquals(ExtractionStatus.PENDING, saved.extractionStatus)
+        assertEquals(listOf(a.id, b.id), call.input.bindings.map { it.id })
+        assertEquals(setOf(a.id, b.id), records().map { it.planItemId }.toSet())
+        suspend fun checkStatsAndLinks() {
+            val links = db.plans().linksForSession(initial.id)
+            assertEquals(split, links.associate { it.planItemId to it.allocatedSeconds })
+            assertTrue(links.all { it.allocationSource == AllocationSource.MANUAL })
+            val stats = db.dailySummaries().find(saved.dateKey)!!
+            assertEquals(records().size, stats.doneCount)
+            assertEquals(ActionScoreEngine.calculate(records(), listOf(session()),
+                db.sessionDifficulties(listOf(session()))).actionScore, stats.actionScore)
+        }
+        checkStatsAndLinks()
+        call.result.complete(FocusAnalysisResult(0.75, "终评", emptyList(),
+            itemAllocations = mapOf(a.id to 9.0, b.id to 1.0)))
+        withTimeout(5000) { call.job.join() }
+        assertEquals(saved.revision, session().revision)
+        assertEquals(1.15, session().aiIntensity, 0.0)
+        assertEquals(ExtractionStatus.DONE, session().extractionStatus)
+        checkStatsAndLinks()
+    }
+
+    @Test fun invalidPromptAndSqlFailureLeaveEveryRowRatingAndNotificationsIntact() = runBlocking {
+        val (a, b) = pair()
+        val c = a.copy(id = "c", code = "CS-5")
+        db.plans().saveItems(listOf(c))
+        focus.start(FocusMode.COUNTDOWN, 2, "", planItemIds = listOf(a.id, b.id, c.id))
+        advance(120000)
+        focus.finish()
+        val old = session()
+        val repo = backup()
+        val before = BackupValidator.parse(repo.exportJson()).data
+        val notifications = changes
+        val valid = mapOf(a.id to 30, b.id to 90, c.id to 0)
+        suspend fun submit(split: Map<String, Int>, revision: Long = old.revision) =
+            focus.commitReflectionPrompt(old.id, revision, split, listOf(a.id), FlowState.DISTRACTED, "推导补码")
+        assertFalse(submit(valid, old.revision + 1))
+        assertFalse(focus.commitReflectionPrompt("missing", old.revision, valid))
+        for (bad in listOf(valid - c.id, valid + ("unknown" to 0), valid + (c.id to 1),
+            mapOf(a.id to -1, b.id to 121, c.id to 0),
+            mapOf(a.id to Int.MAX_VALUE, b.id to Int.MAX_VALUE, c.id to 122))) assertFalse(submit(bad))
+        assertEquals(before, BackupValidator.parse(repo.exportJson()).data)
+        assertEquals(old, focus.rating.value)
+        db.openHelper.writableDatabase.execSQL("""CREATE TRIGGER fail_prompt BEFORE UPDATE OF action_score ON daily_summaries
+            BEGIN SELECT RAISE(ABORT, 'forced rollback after all writes'); END""")
+        assertFalse(submit(valid))
+        assertEquals(before, BackupValidator.parse(repo.exportJson()).data)
+        assertEquals(old, focus.rating.value)
+        assertEquals(notifications, changes)
+        db.openHelper.writableDatabase.execSQL("DROP TRIGGER fail_prompt")
+        assertTrue(focus.commitReflectionPrompt(old.id, old.revision, allocations = valid))
+        assertEquals(old.revision + 1, session().revision)
+        assertEquals(session(), focus.rating.value)
+        assertEquals(valid, db.plans().linksForSession(old.id).associate { it.planItemId to it.allocatedSeconds })
+        assertEquals(notifications + 1, changes)
+    }
+
+    @Test fun promptRespectsCheckpointsAndOnlySuccessfulStateChangeCancelsPendingAnalysis() = runBlocking {
+        val (a, b) = pair()
+        focus.start(FocusMode.COUNTDOWN, 10, "", planItemIds = listOf(a.id, b.id))
+        advance(240000)
+        focus.switchCheckpoint(b.id)
+        advance(360000)
+        focus.finish()
+        val initial = session()
+        enableOnline()
+        assertTrue(focus.commitReflectionPrompt(initial.id, initial.revision, reflection = "复习矩阵 1 分钟，推导补码"))
+        val call = request()
+        val pending = session()
+        assertEquals(ExtractionStatus.PENDING, pending.extractionStatus)
+        assertFalse(focus.commitReflectionPrompt(initial.id, initial.revision, flowChoice = FlowState.DISTRACTED))
+        assertFalse(call.job.isCancelled)
+        assertEquals(pending, focus.rating.value)
+        assertTrue(focus.commitReflectionPrompt(initial.id, pending.revision, flowChoice = FlowState.DISTRACTED))
+        call.finish("失效终评")
+        assertTrue(call.job.isCancelled)
+        val saved = session()
+        assertEquals(pending.revision + 1, saved.revision)
+        assertEquals(ExtractionStatus.DONE, saved.extractionStatus)
+        assertEquals(0.85, saved.efficiencyFactor, 0.0)
+        assertEquals(pending.reflection, saved.reflection)
+        assertTrue(records().none { it.title == "失效终评" })
+        val links = db.plans().linksForSession(initial.id)
+        assertEquals(listOf(240, 360), links.map { it.allocatedSeconds })
+        assertTrue(links.all { it.allocationSource == AllocationSource.CHECKPOINT })
+    }
+
     @Test fun weightedEstimatesAreScoreNeutralAndRealAllocationsRecalculateInsideWrites() = runBlocking {
         val (first, second) = pair()
         val a = first.copy(estimatedMinutes = 30, difficultyAnchor = 0.6)
@@ -714,10 +848,89 @@ class FocusRepositoryTest {
         assertEquals(b.id, db.plans().linksForSession(row.id).single().planItemId)
     }
 
-    @Test fun lateSwitchPreservesUnassignedPrefixAndDueSwitchSettlesFirst() = runBlocking {
+    @Test fun unswitchedMultiSelectionUsesRemainingWeightsAndRecoveryNeverDoubleCounts() = runBlocking {
+        val (a, b) = pair()
+        db.plans().saveItems(listOf(a.copy(estimatedMinutes = 20)))
+        focus.start(FocusMode.COUNTDOWN, 10, "", planItemIds = listOf(a.id, b.id))
+        val running = store.current()!!
+        assertEquals(a.id, running.currentSegmentItemId)
+        advance(600000)
+        focus.recover()
+        val row = session()
+        val links = db.plans().linksForSession(row.id)
+        assertEquals(listOf(150, 450), links.map { it.allocatedSeconds })
+        assertTrue(links.all { it.allocationSource == AllocationSource.WEIGHTED })
+        store.save(running)
+        repository().recover()
+        assertEquals(row, session())
+        assertEquals(links, db.plans().linksForSession(row.id))
+        assertEquals(1, reminders.size)
+    }
+
+    @Test fun restoredLegacyMultiSelectionKeepsUnknownPrefixAndSplitsOnlyThatPrefix() = runBlocking {
+        val (a, b) = pair()
+        focus.start(FocusMode.COUNTDOWN, 50, "", planItemIds = listOf(a.id, b.id))
+        store.save(store.current()!!.copy(currentSegmentItemId = null))
+        advance(2400000)
+        val recovered = repository()
+        recovered.recover()
+        assertNull(store.current()!!.currentSegmentItemId)
+        assertTrue(recovered.switchCheckpoint(b.id))
+        assertTrue(store.current()!!.checkpoints.isEmpty())
+        advance(600000)
+        recovered.recover()
+        val links = db.plans().linksForSession(session().id)
+        assertEquals(listOf(1200, 1800), links.map { it.allocatedSeconds })
+        assertEquals(listOf(AllocationSource.WEIGHTED, AllocationSource.CHECKPOINT), links.map { it.allocationSource })
+    }
+
+    @Test fun extensionSwitchOnlyAddsNewSegmentsAndKeepsStrongerManualSources() = runBlocking {
+        val (a, b) = pair()
+        focus.start(FocusMode.COUNTDOWN, 2, "", planItemIds = listOf(a.id, b.id))
+        advance(120000)
+        focus.finish()
+        val initial = session()
+        assertTrue(focus.updateAllocations(initial.id, initial.revision, mapOf(a.id to 90, b.id to 30)))
+        assertTrue(focus.extendSession(initial.id, 1))
+        advance(17000)
+        assertTrue(focus.switchCheckpoint(b.id))
+        val active = store.current()!!
+        assertEquals(listOf(FocusCheckpoint(a.id, 17)), active.checkpoints)
+        advance(43000)
+        focus.finish()
+        val links = db.plans().linksForSession(initial.id)
+        assertEquals(listOf(107, 73), links.map { it.allocatedSeconds })
+        assertTrue(links.all { it.allocationSource == AllocationSource.MANUAL })
+        store.save(active)
+        repository().recover()
+        assertEquals(180, session().actualSeconds)
+        assertEquals(links, db.plans().linksForSession(initial.id))
+    }
+
+    @Test fun deletingOneOfThreeSegmentsOnlyRedistributesReleasedSeconds() = runBlocking {
+        val (a, b) = pair()
+        val c = a.copy(id = "c", code = "CS-5")
+        db.plans().saveItems(listOf(c))
+        focus.start(FocusMode.COUNTDOWN, 3, "", planItemIds = listOf(a.id, b.id, c.id))
+        advance(30000)
+        assertTrue(focus.switchCheckpoint(b.id))
+        advance(60000)
+        assertTrue(focus.switchCheckpoint(c.id))
+        PlanRepository(db, gate.mutex, { store.current()?.referencedPlanItemIds().orEmpty() }) {}.deleteItem(b.id)
+        advance(90000)
+        focus.recover()
+        val links = db.plans().linksForSession(session().id)
+        assertEquals(listOf(a.id, c.id), links.map { it.planItemId })
+        assertEquals(listOf(60, 120), links.map { it.allocatedSeconds })
+        assertTrue(links.all { it.allocationSource == AllocationSource.CHECKPOINT })
+    }
+
+    @Test fun firstSwitchClosesDefaultSegmentAndDueSwitchSettlesFirst() = runBlocking {
         val (a, b) = pair()
         focus.start(FocusMode.COUNTDOWN, 50, "", planItemIds = listOf(a.id, b.id, b.id))
-        assertNull(store.current()!!.currentSegmentItemId)
+        assertEquals(a.id, store.current()!!.currentSegmentItemId)
+        assertEquals(0, store.current()!!.currentSegmentStartElapsedSec)
+        assertFalse(store.current()!!.switchedInSession)
         assertEquals(listOf(a.id, b.id), store.current()!!.planItemIds)
         advance(2400000)
         assertTrue(focus.switchCheckpoint(b.id))
@@ -726,8 +939,8 @@ class FocusRepositoryTest {
         assertFalse(focus.switchCheckpoint(a.id, true))
         assertNull(store.current())
         val links = db.plans().linksForSession(session().id)
-        assertEquals(listOf(1200, 1800), links.map { it.allocatedSeconds })
-        assertEquals(listOf(AllocationSource.WEIGHTED, AllocationSource.CHECKPOINT), links.map { it.allocationSource })
+        assertEquals(listOf(2400, 600), links.map { it.allocatedSeconds })
+        assertEquals(listOf(AllocationSource.CHECKPOINT, AllocationSource.CHECKPOINT), links.map { it.allocationSource })
         assertEquals(PlanItemStatus.PENDING, db.plans().item(b.id)!!.externalStatus)
         assertEquals(1, reminders.size)
         assertEquals(3000L, db.dailySummaries().find(session().dateKey)!!.focusTotalSeconds)
@@ -792,12 +1005,18 @@ class FocusRepositoryTest {
         assertEquals(initial.startedAt, extending.startedAtWallMs)
         assertEquals(base.revision, extending.baseRevision)
         assertEquals(120, extending.baseActualSeconds)
+        assertEquals(a.id, extending.currentSegmentItemId)
+        assertEquals(120, extending.currentSegmentStartElapsedSec)
+        assertFalse(extending.switchedInSession)
         assertEquals(db.plans().linksForSession(id), extending.baseLinks)
         assertNull(focus.rating.value)
         assertFalse(focus.offerBreak.value)
         assertFalse(focus.extendSession(id, 10))
         assertFalse(focus.bindPlanItems(id, emptyList()))
         assertFalse(focus.updateAllocations(id, base.revision, mapOf(a.id to 0, b.id to 120)))
+        assertFalse(focus.commitReflectionPrompt(id, base.revision, markDoneIds = listOf(a.id), reflection = "推导补码"))
+        assertEquals(base, session())
+        assertEquals(PlanItemStatus.PENDING, db.plans().item(a.id)!!.externalStatus)
         assertFalse(focus.saveReflection(id, "推导补码"))
         assertFalse(focus.updateIntensity(id, 1.2))
         assertFalse(focus.delete(id))
